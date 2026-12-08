@@ -1,13 +1,14 @@
 //! Testes de decodificação (`radio-core/src/decode.rs`) com os
-//! ficheiros reais de teste do Play It! (WAV 44100 Hz, estéreo, 2 s)
-//! e com um `.opus` gerado pelo `ffmpeg` (fallback externo).
+//! ficheiros reais de teste (WAV 44100 Hz, estéreo, 2 s, em
+//! `fixtures/audio/` deste repositório) e com um `.opus` gerado
+//! pelo `ffmpeg` (fallback externo).
 
 use radio_core::{decode_file, precisa_fallback_externo, DecodeError};
 use std::path::PathBuf;
 
 fn caminho_fixture(nome: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../play-it/fixtures/audio")
+        .join("fixtures/audio")
         .join(nome)
 }
 
