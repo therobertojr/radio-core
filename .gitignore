@@ -1,0 +1,12 @@
+# Gerado pelo Cargo — nunca versionar
+/target/
+
+# Ficheiros temporários de editores e do SO
+*.orig
+*.bak
+.DS_Store
+Thumbs.db
+
+# NOTA: o Cargo.lock DESTE crate é versionado de propósito (ver README.md,
+# “Cargo.lock”). Não o ignorar: é ele que fixa as versões exatas das
+# dependências para builds reprodutíveis nos dois SOs.
