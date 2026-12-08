@@ -32,6 +32,7 @@ ficheiros) ficam atrás de `trait`s.
 | `queue` | Fila de execução; saltar itens sem ficheiro | só `std` + `serde` |
 | `schedule` | Blocos do dia (`Fixo`/`Locked`/`Descarte`) | só `std` + `serde` |
 | `play_log` | Log de execução + exportação CSV | `queue` (origem) |
+| `registro_ficheiros` | Cadastro de ficheiros: tipo, código único, validade (`registos.json`); rodízio só entre válidos | só `std` + `serde` |
 | `ecad` | Validação de registos ECAD; `.exp` por confirmar | só `std` + `serde` |
 | `audio` | **Esqueleto**: traits `AudioSink` e `Clock` | nada |
 
