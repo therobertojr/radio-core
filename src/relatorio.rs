@@ -14,11 +14,15 @@
 //!   divergência.
 //! - A ID3 é declarativa e pode estar errada: o relatório usa a cópia
 //!   guardada no cadastro, não a tag atual do ficheiro.
-//! - O `.exp` do ECAD **não** é inventado aqui: a exportação `.exp`
-//!   continua bloqueada em [`crate::ecad::to_exp_line`] até o layout
-//!   ser confirmado com o ECAD. O relatório ECAD desta v1 é o **CSV**
-//!   ([`relatorio_ecad_csv`]) — o mesmo conteúdo, em formato próprio
-//!   e documentado.
+//! - Por decisão da emissora (08/12/2026), o relatório de auditoria é
+//!   o **CSV simples** ([`relatorio_auditoria_csv`]): um ficheiro por
+//!   linha, com nome, título/artista (ID3 do cadastro), código, número
+//!   de veiculações e horários. A exportação `.exp` está **em pausa**
+//!   — fora do âmbito de entrega — e [`crate::ecad::to_exp_line`]
+//!   continua a devolver `Err` de propósito. O código de validação do
+//!   `.exp` (`crate::ecad`) fica guardado para o dia em que a emissora
+//!   voltar a precisar dele, mas nada na UI ou nas docs o oferece
+//!   como entrega.
 
 use crate::play_log::PlayLog;
 use crate::track::Track;
@@ -146,9 +150,124 @@ pub fn relatorio_spots(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaSpot> {
         .collect()
 }
 
-/// Relatório ECAD em CSV (formato próprio, documentado — o `.exp`
-/// continua bloqueado até o layout ser confirmado, ver
-/// [`crate::ecad::to_exp_line`]).
+/// Uma linha do relatório de auditoria agregado por ficheiro.
+///
+/// Uma linha por ficheiro (música, spot, vinheta, …) que foi ao ar no
+/// período do log, com o número de veiculações e os horários de cada
+/// uma. É o relatório de auditoria simples decidido pela emissora
+/// (08/12/2026): serve para conferir o que tocou, quantas vezes e
+/// quando — sem depender de nenhum formato externo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinhaAuditoria {
+    /// Nome do ficheiro (do cadastro; vazio quando o item não está
+    /// cadastrado — nesse caso vale o título/artista do log).
+    pub ficheiro: String,
+    /// Título (cópia da ID3 no cadastro; sem cadastro, o título do log).
+    pub titulo: String,
+    /// Artista (cópia da ID3 no cadastro; sem cadastro, o do log).
+    pub artista: String,
+    /// Código do item, quando aplicável.
+    pub codigo: Option<String>,
+    /// Número de veiculações no período (só as que foram ao ar).
+    pub veiculacoes: usize,
+    /// Primeira veiculação do período (ISO 8601, `started_at` do log).
+    pub primeira_veiculacao: String,
+    /// Última veiculação do período (ISO 8601).
+    pub ultima_veiculacao: String,
+    /// Horários de todas as veiculações (ISO 8601), por ordem do log.
+    pub horarios: Vec<String>,
+}
+
+/// Relatório de auditoria agregado por ficheiro, a partir do log.
+///
+/// Agrupa todas as entradas que foram mesmo ao ar (`aired`), de
+/// qualquer tipo (`musica`, `comercial`, `vinheta`, …), por ficheiro:
+/// a chave é o código do item quando existe, e o par
+/// título/artista do log quando não existe. O nome do ficheiro e a
+/// ID3 vêm do cadastro quando há cadastro para o código; sem cadastro,
+/// o ficheiro fica vazio e valem o título/artista do log. As linhas
+/// saem por ordem da primeira veiculação. O log é cronológico, por
+/// isso a primeira/última veiculação são a primeira/última entrada
+/// do grupo no log.
+pub fn relatorio_auditoria(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaAuditoria> {
+    // (chave, índice na saída) — a chave é o código, ou
+    // "titulo\0artista" quando não há código.
+    let mut indices: Vec<(String, usize)> = Vec::new();
+    let mut saida: Vec<LinhaAuditoria> = Vec::new();
+    for entrada in log.entries.iter().filter(|e| e.aired) {
+        let faixa = entrada.track_code.as_ref().and_then(|c| {
+            cadastro
+                .iter()
+                .find(|t| t.code.as_deref() == Some(c.as_str()))
+        });
+        let chave = match &entrada.track_code {
+            Some(codigo) => format!("codigo:{codigo}"),
+            None => format!(
+                "sem-codigo:{}\0{}",
+                entrada.title_snapshot, entrada.artist_snapshot
+            ),
+        };
+        let indice = match indices.iter().find(|(k, _)| *k == chave) {
+            Some((_, i)) => *i,
+            None => {
+                let i = saida.len();
+                indices.push((chave, i));
+                saida.push(LinhaAuditoria {
+                    ficheiro: faixa.map(|t| t.filename.clone()).unwrap_or_default(),
+                    titulo: faixa
+                        .and_then(|t| t.title.clone())
+                        .unwrap_or_else(|| entrada.title_snapshot.clone()),
+                    artista: faixa
+                        .and_then(|t| t.artist.clone())
+                        .unwrap_or_else(|| entrada.artist_snapshot.clone()),
+                    codigo: entrada.track_code.clone(),
+                    veiculacoes: 0,
+                    primeira_veiculacao: entrada.started_at.clone(),
+                    ultima_veiculacao: entrada.started_at.clone(),
+                    horarios: Vec::new(),
+                });
+                i
+            }
+        };
+        let linha = &mut saida[indice];
+        linha.veiculacoes += 1;
+        linha.ultima_veiculacao = entrada.started_at.clone();
+        linha.horarios.push(entrada.started_at.clone());
+    }
+    saida
+}
+
+/// Relatório de auditoria agregado por ficheiro, em CSV.
+///
+/// Colunas: `ficheiro,titulo,artista,codigo,veiculacoes,
+/// primeira_veiculacao,ultima_veiculacao,horarios`. A coluna
+/// `horarios` traz as datas/horas de todas as veiculações separadas
+/// por `;`. Campos com vírgula, aspas ou quebra de linha seguem a
+/// RFC 4180 (aspas duplicadas).
+pub fn relatorio_auditoria_csv(log: &PlayLog, cadastro: &[Track]) -> String {
+    let mut out = String::from(
+        "ficheiro,titulo,artista,codigo,veiculacoes,primeira_veiculacao,ultima_veiculacao,horarios\n",
+    );
+    for linha in relatorio_auditoria(log, cadastro) {
+        let campos = [
+            linha.ficheiro,
+            linha.titulo,
+            linha.artista,
+            linha.codigo.unwrap_or_default(),
+            linha.veiculacoes.to_string(),
+            linha.primeira_veiculacao,
+            linha.ultima_veiculacao,
+            linha.horarios.join(";"),
+        ];
+        let escapados: Vec<String> = campos.iter().map(|v| csv_escape(v)).collect();
+        out.push_str(&escapados.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// Relatório de músicas por execução em CSV (formato próprio,
+/// documentado — uma linha por veiculação).
 ///
 /// Colunas: `started_at,codigo,titulo,artista,duracao_ms,
 /// sha256_quando_tocou,sha256_cadastro,divergencia`.
