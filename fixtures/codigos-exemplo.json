@@ -1,0 +1,37 @@
+{
+  "personalizados": [
+    {
+      "codigo": "VHTV",
+      "descricao": "Vinhetas de verão — sorteio na pasta",
+      "modo": "SorteioNaPasta",
+      "padrao_arquivo": null,
+      "pasta": "Vinhetas/Verao",
+      "tipo": "PastaSorteio"
+    },
+    {
+      "codigo": "VHTVP1",
+      "descricao": "Vinheta de passagem de verão 1",
+      "modo": "FicheiroExato",
+      "padrao_arquivo": "passagem1.mp3",
+      "pasta": "Vinhetas/Verao",
+      "tipo": "Vinheta"
+    },
+    {
+      "codigo": "VHTVP2",
+      "descricao": "Vinheta de passagem de verão 2",
+      "modo": "FicheiroExato",
+      "padrao_arquivo": "passagem2.mp3",
+      "pasta": "Vinhetas/Verao",
+      "tipo": "Vinheta"
+    },
+    {
+      "codigo": "VHTI",
+      "descricao": "Vinhetas de inverno — sorteio na pasta",
+      "modo": "SorteioNaPasta",
+      "padrao_arquivo": null,
+      "pasta": "Vinhetas/Inverno",
+      "tipo": "PastaSorteio"
+    }
+  ],
+  "versao": 1
+}
