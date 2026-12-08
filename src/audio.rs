@@ -143,3 +143,86 @@ pub fn iso8601_de_epoch(segundos_utc: u64, deslocamento_minutos: i32) -> String 
         abs % 60
     )
 }
+
+/// Inverso de [`iso8601_de_epoch`]: converte uma data-hora ISO 8601
+/// (`"2026-12-31T23:59:00-03:00"`, `"2026-12-31T23:59:00Z"` ou
+/// `"2026-12-31T23:59"`) em segundos desde a época Unix (UTC).
+///
+/// Uma data-hora sem fuso é lida como hora da emissora
+/// (`deslocamento_por_omissao_min`, ex.: `-180` para -03:00).
+/// Segundos são opcionais; datas ou horas inválidas devolvem `None`.
+pub fn epoch_de_iso8601(texto: &str, deslocamento_por_omissao_min: i32) -> Option<u64> {
+    let texto = texto.trim();
+    let (data_hora, fuso_min) = match texto.strip_suffix('Z').or_else(|| texto.strip_suffix('z')) {
+        Some(sem_fuso) => (sem_fuso, 0),
+        None => {
+            // Procurar o fuso `±HH:MM` no fim (depois do `T`).
+            let corpo = texto;
+            let mut fuso: Option<i32> = None;
+            let mut fim = corpo.len();
+            if let Some(pos_t) = corpo.find('T') {
+                let apos_t = &corpo[pos_t + 1..];
+                for (i, c) in apos_t.char_indices() {
+                    if (c == '+' || c == '-') && i > 0 {
+                        let fuso_txt = &apos_t[i..];
+                        let partes: Vec<&str> = fuso_txt[1..].split(':').collect();
+                        if partes.len() == 2 {
+                            if let (Ok(h), Ok(m)) =
+                                (partes[0].parse::<i32>(), partes[1].parse::<i32>())
+                            {
+                                let sinal = if c == '-' { -1 } else { 1 };
+                                fuso = Some(sinal * (h * 60 + m));
+                                fim = pos_t + 1 + i;
+                            }
+                        }
+                    }
+                }
+            }
+            match fuso {
+                Some(f) => (&corpo[..fim], f),
+                None => (corpo, deslocamento_por_omissao_min),
+            }
+        }
+    };
+    let (data, hora) = data_hora.split_once('T').unwrap_or((data_hora, "00:00:00"));
+    let d: Vec<&str> = data.split('-').collect();
+    if d.len() != 3 {
+        return None;
+    }
+    let (ano, mes, dia) = (
+        d[0].parse::<i64>().ok()?,
+        d[1].parse::<u32>().ok()?,
+        d[2].parse::<u32>().ok()?,
+    );
+    if !(1..=12).contains(&mes) || dia == 0 || dia > 31 {
+        return None;
+    }
+    let h: Vec<&str> = hora.split(':').collect();
+    if h.len() < 2 || h.len() > 3 {
+        return None;
+    }
+    let (hh, mm, ss) = (
+        h[0].parse::<i64>().ok()?,
+        h[1].parse::<i64>().ok()?,
+        h.get(2).map(|s| s.parse::<i64>().unwrap_or(0)).unwrap_or(0),
+    );
+    if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+        return None;
+    }
+    // Dias desde a época (algoritmo civil-a-partir-de-dias, inverso
+    // do de `iso8601_de_epoch`).
+    let y = if mes <= 2 { ano - 1 } else { ano };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if mes > 2 { mes - 3 } else { mes + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + dia as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let dias = era * 146_097 + doe - 719_468;
+    let segundos_local = dias * 86_400 + hh * 3600 + mm * 60 + ss;
+    let segundos_utc = segundos_local - fuso_min as i64 * 60;
+    if segundos_utc < 0 {
+        None
+    } else {
+        Some(segundos_utc as u64)
+    }
+}
