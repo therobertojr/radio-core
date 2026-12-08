@@ -347,3 +347,85 @@ fn relogio_sistema_iso8601_2026_12_08() {
     let _ = PlayLog::new();
     let _ = tipo_nome(radio_core::QueueItemKind::Musica);
 }
+
+// ── Novidades da UI (Spaces/botoneira + fila) ────────────────────────
+
+fn fila_teste(motor: &mut PlayoutEngine) {
+    use radio_core::{QueueItemKind, QueueOrigin};
+    for titulo in ["um", "dois", "tres"] {
+        motor.adicionar_manual(
+            QueueItemKind::Musica,
+            titulo.to_string(),
+            Some(PathBuf::from(format!("/radio/{titulo}.wav"))),
+            QueueOrigin::Programado,
+        );
+    }
+}
+
+#[test]
+fn mover_na_fila_reordena_e_rejeita_indices_invalidos() {
+    let mut motor = motor_teste(3000);
+    fila_teste(&mut motor);
+    assert!(motor.mover_na_fila(0, 2));
+    let estado = motor.estado();
+    let titulos: Vec<&str> = estado.fila.iter().map(|i| i.titulo.as_str()).collect();
+    assert_eq!(titulos, vec!["dois", "tres", "um"]);
+    assert!(!motor.mover_na_fila(0, 0), "mesmo índice não move");
+    assert!(!motor.mover_na_fila(0, 9), "fora da fila não move");
+    assert!(!motor.mover_na_fila(9, 0), "fora da fila não move");
+}
+
+#[test]
+fn ganho_por_item_afeta_a_amplitude_renderizada() {
+    use radio_core::{QueueItemKind, QueueOrigin};
+    let mut motor = motor_teste(3000);
+    motor.adicionar_urgente_com_opcoes(
+        QueueItemKind::Musica,
+        "metade".to_string(),
+        Some(PathBuf::from("/radio/metade.wav")),
+        QueueOrigin::Manual,
+        0.5,
+        false,
+    );
+    motor.tocar();
+    let saida = motor.renderizar(4410); // 100 ms; descodificador falso: ±0.5
+    let maximo = saida.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(
+        (maximo - 0.25).abs() < 0.001,
+        "ganho 0.5 sobre amplitude 0.5 devia dar 0.25, deu {maximo}"
+    );
+}
+
+#[test]
+fn item_em_loop_repete_em_vez_de_avancar() {
+    use radio_core::{QueueItemKind, QueueOrigin};
+    let mut motor = motor_teste(3000);
+    motor.adicionar_urgente_com_opcoes(
+        QueueItemKind::Trilha,
+        "trilha-loop".to_string(),
+        Some(PathBuf::from("/radio/trilha.wav")),
+        QueueOrigin::Manual,
+        1.0,
+        true,
+    );
+    motor.tocar();
+    // O item dura 2 s no descodificador falso; renderizar 3 s.
+    for _ in 0..30 {
+        motor.renderizar(4410);
+    }
+    let estado = motor.estado();
+    assert!(
+        estado.atual.is_some(),
+        "em loop, o item devia continuar no ar depois de 3 s"
+    );
+    assert_eq!(estado.atual.as_ref().unwrap().titulo, "trilha-loop");
+    // Desligar o loop e deixar terminar: o item acaba e o ar fica vazio.
+    assert!(motor.definir_repetir_atual(false));
+    for _ in 0..30 {
+        motor.renderizar(4410);
+    }
+    assert!(
+        motor.estado().atual.is_none(),
+        "sem loop, o item devia acabar"
+    );
+}
