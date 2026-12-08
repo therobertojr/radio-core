@@ -28,27 +28,50 @@
 //! | [`play_log`] | Log de execução — a fonte da verdade do que foi ao ar |
 //! | [`ecad`] | Validação de registos ECAD (exportador `.exp` por confirmar) |
 //! | [`audio`] | **Esqueleto**: traits `AudioSink` e `Clock` (motor de áudio é o Prompt 2) |
+//! | [`decode`] | Decodificação de ficheiros de áudio para PCM (Symphonia primeiro; Opus/WMA pedem fallback externo) |
+//! | [`resolver`] | Resolução código → ficheiro nas pastas registadas |
+//! | [`ring`] | Ring buffer SPSC para o callback de áudio (só drena) |
+//! | [`engine`] | Motor de playout (fila, crossfade, silêncio, emergência) |
+//! | [`recorder`] | Gravação do mix bus em WAV, com corte e SHA-256 |
+//! | [`relatorio`] | Relatórios do log (músicas, spots, ECAD em CSV) |
 
 pub mod audio;
 pub mod codigos;
+pub mod decode;
 pub mod ecad;
+pub mod engine;
 pub mod map_parser;
 pub mod play_log;
 pub mod queue;
+pub mod recorder;
+pub mod relatorio;
+pub mod resolver;
+pub mod ring;
 pub mod schedule;
 pub mod track;
 
-pub use audio::{AudioSink, Clock};
+pub use audio::{iso8601_de_epoch, AudioSink, Clock, RelogioSistema};
 pub use codigos::{
     validar_codigo, CodigoPersonalizado, ModoResolucao, RegistroCodigos, TipoCodigo,
     CODIGOS_RESERVADOS, TAMANHO_MAXIMO_CODIGO,
 };
+pub use decode::{decode_file, precisa_fallback_externo, DecodeError, DecodedAudio};
 pub use ecad::{to_exp_line, validate_ecad_record, EcadRecord};
+pub use engine::{
+    tipo_nome, Decodificador, DecodificadorSymphonia, EngineConfig, EstadoMotor, ItemResolvido,
+    PlayoutEngine, ResumoItem,
+};
 pub use map_parser::{
     format_map, map_to_json, parse_grade_blocks, parse_map, parse_map_com_registro, GradeBlock,
     GradeMeta, GradeRule, MapEntry, MapFile, MapItem, MapItemKind, ParseError,
 };
 pub use play_log::{PlayLog, PlayLogEntry};
 pub use queue::{PlayQueue, QueueItem, QueueItemKind, QueueOrigin};
+pub use recorder::{nome_ficheiro_gravacao, ConfigGravacao, Gravador, SegmentoGravacao};
+pub use relatorio::{
+    relatorio_ecad_csv, relatorio_musicas, relatorio_spots, LinhaMusica, LinhaSpot,
+};
+pub use resolver::{e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver};
+pub use ring::RingBuffer;
 pub use schedule::{Block, BlockMode, Schedule};
 pub use track::{compute_md5, compute_sha256, hash_file, CuePoints, Track};
