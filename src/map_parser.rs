@@ -21,8 +21,12 @@
 //!
 //! # Códigos reservados
 //!
-//! `VH` (vinheta), `VHC` (vinheta de hora certa), `HC` (hora certa),
-//! `TEMP` (temperatura); códigos numéricos são comerciais
+//! `VH` (vinheta), `VHC` (vinheta de hora certa), `HC` (hora certa);
+//! códigos numéricos são comerciais.
+//!
+//! O código `TEMP` foi descontinuado em 08/12/2026 (a emissora não
+//! usa leitura de temperatura): o parser rejeita-o com um aviso
+//! próprio de descontinuação e o item é descartado, sem quebrar o mapa.
 //! (ex.: `55` → ficheiro `0055 - Cliente X.mp3` na pasta `Comerciais/`).
 //! Prefixos `MUS:` **[proposta]**, `TRILHA:` e `TEXTO:` resolvem para as
 //! pastas `Musicas/`, `Trilhas/` e `Textos/`.
@@ -44,8 +48,6 @@ pub enum MapItemKind {
     VinhetaHoraCerta,
     /// Hora certa (`HC`) — pasta `HoraCerta/`, ficheiros `HH` + `MM`.
     HoraCerta,
-    /// Temperatura (`TEMP`) — pasta `Temperatura/`.
-    Temperatura,
     /// Comercial / spot por código numérico (ex.: `Comercial("55")`).
     /// A pasta registada resolve código → ficheiro.
     Comercial(String),
@@ -114,7 +116,7 @@ pub struct ParseError {
 }
 
 /// Lê um mapa comercial em `.txt`, com o registro padrão
-/// ([`RegistroCodigos::padrao`]: só `VH`, `VHC`, `HC` e `TEMP`).
+/// ([`RegistroCodigos::padrao`]: só `VH`, `VHC` e `HC`).
 ///
 /// Atalho para [`parse_map_com_registro`]; os testes existentes usam
 /// esta função e continuam a passar sem alterações. Para aceitar
@@ -197,7 +199,12 @@ pub fn parse_map_com_registro(
                 }),
                 None => errors.push(ParseError {
                     line: line_no,
-                    message: format!("Código desconhecido: {token:?}."),
+                    message: if token.eq_ignore_ascii_case("TEMP") {
+                        "Código TEMP descontinuado: a leitura de temperatura foi removida a pedido da emissora (08/12/2026); retire TEMP do mapa."
+                            .to_string()
+                    } else {
+                        format!("Código desconhecido: {token:?}.")
+                    },
                     fatal: false,
                 }),
             }
@@ -519,7 +526,6 @@ fn parse_item_token(token: &str, registro: &RegistroCodigos) -> Option<MapItemKi
         "VH" => return Some(MapItemKind::Vinheta),
         "VHC" => return Some(MapItemKind::VinhetaHoraCerta),
         "HC" => return Some(MapItemKind::HoraCerta),
-        "TEMP" => return Some(MapItemKind::Temperatura),
         _ => {}
     }
     if !token.is_empty() && token.chars().all(|c| c.is_ascii_digit()) {
