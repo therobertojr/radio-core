@@ -21,7 +21,7 @@
 //! | Módulo | Responsabilidade |
 //! |---|---|
 //! | [`map_parser`] | Parser do mapa comercial e da grade musical em `.txt` |
-//! | [`codigos`] | Códigos personalizáveis (`VH`/`VHC`/`HC`/`TEMP` + `VHTV`, …) |
+//! | [`codigos`] | Códigos personalizáveis (`VH`/`VHC`/`HC` + `VHTV`, …) |
 //! | [`track`] | Cadastro de faixas, pontos não-destrutivos, SHA-256/MD5 |
 //! | [`queue`] | Fila de execução (`PlayQueue`) |
 //! | [`schedule`] | Blocos operacionais (`FIXO` / `LOCKED` / `DESCARTE`) |
@@ -30,6 +30,7 @@
 //! | [`audio`] | **Esqueleto**: traits `AudioSink` e `Clock` (motor de áudio é o Prompt 2) |
 //! | [`decode`] | Decodificação de ficheiros de áudio para PCM (Symphonia primeiro; Opus/WMA pedem fallback externo) |
 //! | [`resolver`] | Resolução código → ficheiro nas pastas registadas |
+//! | [`registro_ficheiros`] | Cadastro de ficheiros: tipo, código único e validade |
 //! | [`ring`] | Ring buffer SPSC para o callback de áudio (só drena) |
 //! | [`engine`] | Motor de playout (fila, crossfade, silêncio, emergência) |
 //! | [`recorder`] | Gravação do mix bus em WAV, com corte e SHA-256 |
@@ -44,13 +45,14 @@ pub mod map_parser;
 pub mod play_log;
 pub mod queue;
 pub mod recorder;
+pub mod registro_ficheiros;
 pub mod relatorio;
 pub mod resolver;
 pub mod ring;
 pub mod schedule;
 pub mod track;
 
-pub use audio::{iso8601_de_epoch, AudioSink, Clock, RelogioSistema};
+pub use audio::{epoch_de_iso8601, iso8601_de_epoch, AudioSink, Clock, RelogioSistema};
 pub use codigos::{
     validar_codigo, CodigoPersonalizado, ModoResolucao, RegistroCodigos, TipoCodigo,
     CODIGOS_RESERVADOS, TAMANHO_MAXIMO_CODIGO,
@@ -68,6 +70,10 @@ pub use map_parser::{
 pub use play_log::{PlayLog, PlayLogEntry};
 pub use queue::{PlayQueue, QueueItem, QueueItemKind, QueueOrigin};
 pub use recorder::{nome_ficheiro_gravacao, ConfigGravacao, Gravador, SegmentoGravacao};
+pub use registro_ficheiros::{
+    chave_codigo, validar_codigo_arquivo, FicheiroRegistado, RegistroFicheiros, TipoFicheiro,
+    FUSO_EMISSORA_MIN, NOME_FICHEIRO_REGISTO,
+};
 pub use relatorio::{
     relatorio_ecad_csv, relatorio_musicas, relatorio_spots, LinhaMusica, LinhaSpot,
 };
