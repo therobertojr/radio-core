@@ -171,7 +171,6 @@ pub fn tipo_nome(kind: QueueItemKind) -> &'static str {
         QueueItemKind::Vinheta => "vinheta",
         QueueItemKind::VinhetaHoraCerta => "vinheta_hora",
         QueueItemKind::HoraCerta => "hora_certa",
-        QueueItemKind::Temperatura => "temperatura",
         QueueItemKind::TextoAoVivo => "texto",
         QueueItemKind::Trilha => "trilha",
         QueueItemKind::Programa => "programa",
@@ -185,7 +184,6 @@ fn kind_do_mapa(kind: &MapItemKind) -> QueueItemKind {
         MapItemKind::Vinheta => QueueItemKind::Vinheta,
         MapItemKind::VinhetaHoraCerta => QueueItemKind::VinhetaHoraCerta,
         MapItemKind::HoraCerta => QueueItemKind::HoraCerta,
-        MapItemKind::Temperatura => QueueItemKind::Temperatura,
         MapItemKind::Comercial(_) => QueueItemKind::Comercial,
         MapItemKind::Musica(_) => QueueItemKind::Musica,
         MapItemKind::Trilha(_) => QueueItemKind::Trilha,
@@ -205,7 +203,6 @@ fn titulo_do_mapa(kind: &MapItemKind, caminho: Option<&Path>) -> String {
         MapItemKind::Vinheta => "Vinheta".to_string(),
         MapItemKind::VinhetaHoraCerta => "Vinheta de hora certa".to_string(),
         MapItemKind::HoraCerta => "Hora certa".to_string(),
-        MapItemKind::Temperatura => "Temperatura".to_string(),
         MapItemKind::Comercial(c) => format!("Comercial {c}"),
         MapItemKind::Musica(c) => format!("Música {c}"),
         MapItemKind::Trilha(c) => format!("Trilha {c}"),
@@ -390,7 +387,11 @@ impl PlayoutEngine {
                         });
                     }
                     None => {
-                        self.registar_salto(&item, &format!("ficheiro em falta para {}", item.raw));
+                        let motivo = resolver
+                            .motivo_ultimo_salto()
+                            .map(|m| format!("{m} para {}", item.raw))
+                            .unwrap_or_else(|| format!("ficheiro em falta para {}", item.raw));
+                        self.registar_salto(&item, &motivo);
                     }
                 }
             }
