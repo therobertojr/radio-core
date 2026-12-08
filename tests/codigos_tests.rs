@@ -2,7 +2,7 @@
 //! integração com o parser do mapa.
 //!
 //! Pedido do Roberto em 08/12/2026: os códigos da emissora são os
-//! padrões `VH` / `VHC` / `HC` / `TEMP`, mas têm de ser personalizáveis
+//! padrões `VH` / `VHC` / `HC`, mas têm de ser personalizáveis
 //! — ex.: vinhetas sazonais de verão numa pasta própria sob o código
 //! `VHTV`, e vinhetas de passagem `VHTVP1`, `VHTVP2`, etc.
 
