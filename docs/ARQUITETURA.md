@@ -52,7 +52,7 @@ ficheiros) ficam atrás de `trait`s.
    grade. O `.txt` é o contrato; a GUI é opcional.
 5. **Falha de um ficheiro nunca para o ar**: salta o item, regista no
    log, segue para o próximo (`PlayQueue::skip_missing`). Silêncio > N
-   segundos dispara a playlist de emergência e regista alerta.
+   segundos dispara a fila de emergência e regista alerta.
 6. **Runtime 100% offline**: nenhuma chamada de rede, nenhuma telemetria.
    Auditar o `Cargo.toml` em cada fatia.
 
