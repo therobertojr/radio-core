@@ -1,0 +1,7 @@
+# seg.txt — blocos musicais de segunda-feira
+# BLOCO HH:MM-HH:MM | PASTA=<nome> | REGRA=<regra> | META=<estilo>:<n>
+# REGRA: sorteio | sequencial | sem_repetir_2h | sem_repetir_artista_1h
+
+BLOCO 06:00-09:00 | PASTA=Musicas_FM | REGRA=sem_repetir_artista_1h | META=sertanejo:40%,pop:30%,mpb:30%
+BLOCO 09:00-12:00 | PASTA=Musicas_FM | REGRA=sorteio
+BLOCO 12:00-13:00 | PASTA=Musicas_FM | REGRA=sequencial
