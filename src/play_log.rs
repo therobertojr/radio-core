@@ -1,0 +1,128 @@
+//! Log de execução — a prova do que foi ao ar.
+//!
+//! O relatório (Record It!) nasce **deste log**, não da grade planeada
+//! (guia R6 e §6.3). Cada item tocado regista quando começou e acabou,
+//! o que era o ficheiro **naquele momento** (título/artista e SHA-256
+//! guardados no cadastro), a origem, o operador, se foi mesmo ao ar e,
+//! se foi cortado, o motivo.
+//!
+//! O log cruza-se depois com o cadastro (ID3 + SHA-256) e com a gravação
+//! (prova em áudio com timestamp). Se uma camada discordar — ficheiro
+//! alterado desde o cadastro, item saltado, silêncio — o relatório
+//! assinala a divergência em vez de a esconder.
+//!
+//! [`PlayLog::to_csv`] exporta o log em CSV (RFC 4180) para conferência
+//! e para alimentar o comprovante de anunciante e o relatório ECAD.
+
+use crate::queue::QueueOrigin;
+use serde::{Deserialize, Serialize};
+
+/// Uma entrada do log de execução: um item que foi (ou devia ter ido)
+/// ao ar.
+///
+/// Os campos `*_snapshot` guardam o que o ficheiro era **no momento da
+/// execução** (valores copiados do cadastro). Se o ficheiro for
+/// substituído depois, o log continua a provar o que tocou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayLogEntry {
+    /// Início da execução (ISO 8601, ex.: `"2026-12-08T06:00:00-03:00"`).
+    pub started_at: String,
+    /// Fim da execução (`None` enquanto o item ainda está no ar).
+    pub ended_at: Option<String>,
+    /// Código do item (ex.: `"55"`), quando aplicável.
+    pub track_code: Option<String>,
+    /// Título tal como estava no cadastro quando tocou.
+    pub title_snapshot: String,
+    /// Artista tal como estava no cadastro quando tocou.
+    pub artist_snapshot: String,
+    /// SHA-256 do ficheiro quando tocou (`None` se não havia ficheiro,
+    /// ex.: texto ao vivo ou fonte externa).
+    pub sha256_snapshot: Option<String>,
+    /// Tipo do item (`"musica"`, `"comercial"`, `"vinheta"`,
+    /// `"hora_certa"`, `"temperatura"`, `"texto"`, `"trilha"`, ...).
+    pub item_type: String,
+    /// Origem do item (programado, manual, sorteio, emergência).
+    pub origin: QueueOrigin,
+    /// Login do operador responsável.
+    pub operator: String,
+    /// `true` se o item foi mesmo ao ar; `false` se foi saltado,
+    /// excluído ou cortado antes de ir ao ar.
+    pub aired: bool,
+    /// Motivo do corte/exclusão (ex.: `"ficheiro em falta"`,
+    /// `"cortado pelo bloco FIXO"`), quando aplicável.
+    pub cut_reason: Option<String>,
+}
+
+/// O log de execução de um período (normalmente, de um dia).
+#[derive(Debug, Default, Clone)]
+pub struct PlayLog {
+    /// Entradas por ordem cronológica.
+    pub entries: Vec<PlayLogEntry>,
+}
+
+impl PlayLog {
+    /// Cria um log vazio.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Acrescenta uma entrada ao log.
+    pub fn push(&mut self, entry: PlayLogEntry) {
+        self.entries.push(entry);
+    }
+
+    /// Número de entradas.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// `true` se o log estiver vazio.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Exporta o log em CSV (RFC 4180), com cabeçalho.
+    ///
+    /// Colunas: `started_at,ended_at,track_code,title_snapshot,
+    /// artist_snapshot,sha256_snapshot,item_type,origin,operator,aired,
+    /// cut_reason`. Valores com vírgula, aspas ou quebra de linha são
+    /// escapados com aspas duplas.
+    pub fn to_csv(&self) -> String {
+        let mut out = String::new();
+        out.push_str(
+            "started_at,ended_at,track_code,title_snapshot,artist_snapshot,\
+             sha256_snapshot,item_type,origin,operator,aired,cut_reason\n",
+        );
+        for e in &self.entries {
+            let row = [
+                e.started_at.clone(),
+                e.ended_at.clone().unwrap_or_default(),
+                e.track_code.clone().unwrap_or_default(),
+                e.title_snapshot.clone(),
+                e.artist_snapshot.clone(),
+                e.sha256_snapshot.clone().unwrap_or_default(),
+                e.item_type.clone(),
+                e.origin.as_str().to_string(),
+                e.operator.clone(),
+                if e.aired {
+                    "true".into()
+                } else {
+                    "false".into()
+                },
+                e.cut_reason.clone().unwrap_or_default(),
+            ];
+            let escaped: Vec<String> = row.iter().map(|v| csv_escape(v)).collect();
+            out.push_str(&escaped.join(","));
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
