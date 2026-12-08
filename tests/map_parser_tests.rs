@@ -5,8 +5,7 @@ use radio_core::map_parser::{
     format_map, map_to_json, parse_grade_blocks, parse_map, GradeRule, MapItemKind,
 };
 
-/// Exemplo das 06:00–08:00 do manual oficial do Playlist Digital 5
-/// (`docs/FORMATO-TXT.md` §2.3).
+/// Exemplo das 06:00–08:00 (`docs/FORMATO-TXT.md` §2.3).
 const EXEMPLO_MANUAL: &str = "\
 06:00 VH, 55, 23, VH, 62, 12, VH, 42, VHC, HC
 06:15 VH, 45, HC, 18, 03, VHC, HC
@@ -14,7 +13,7 @@ const EXEMPLO_MANUAL: &str = "\
 08:00 VH, 23, 62, 12, 42, 55, VHC, HC
 ";
 
-// 1. O exemplo das 06:00–08:00 do manual do Playlist Digital 5 é lido
+// 1. O exemplo das 06:00–08:00 é lido
 // sem erros, na ordem, com os códigos certos por horário.
 #[test]
 fn exemplo_do_manual_e_lido_sem_erros_na_ordem() {
