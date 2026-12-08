@@ -9,8 +9,7 @@
 //! | `55`, `23`… | `Comerciais/` | ficheiro cujo nome começa pelo código com zeros à esquerda (`0055 - Cliente X.mp3`) |
 //! | `VH`, `VHC` | `Vinhetas/` | sorteio determinístico na pasta |
 //! | `HC` | `HoraCerta/` | ficheiro `HHMM…` (ex.: `0600.mp3` para as 06:00) |
-//! | `TEMP` | `Temperatura/` | primeiro ficheiro da pasta |
-//! | `MUS:<c>` | `Musicas/` | nome começa pelo código |
+//! //! | `MUS:<c>` | `Musicas/` | nome começa pelo código |
 //! | `TRILHA:<c>` | `Trilhas/` | nome começa pelo código |
 //! | `TEXTO:<c>` | `Textos/` | nome começa pelo código (não é áudio — devolve [`Resolucao::Texto`]) |
 //! | `VHTV`, `VHTVP1`, … | pasta do registro | `RegistroCodigos::resolver` + modo (`FicheiroExato` / `SorteioNaPasta` / `SequencialNaPasta`) |
@@ -25,6 +24,7 @@
 
 use crate::codigos::{ModoResolucao, RegistroCodigos};
 use crate::map_parser::MapItemKind;
+use crate::registro_ficheiros::RegistroFicheiros;
 use std::path::{Path, PathBuf};
 
 /// Extensões de áudio consideradas ao procurar ficheiros numa pasta.
@@ -82,8 +82,6 @@ pub struct Pastas {
     pub trilhas: String,
     /// Pasta da hora certa.
     pub hora_certa: String,
-    /// Pasta da temperatura.
-    pub temperatura: String,
     /// Pasta dos textos ao vivo.
     pub textos: String,
     /// Pasta da fila de emergência.
@@ -100,7 +98,6 @@ impl Pastas {
             comerciais: "Comerciais".to_string(),
             trilhas: "Trilhas".to_string(),
             hora_certa: "HoraCerta".to_string(),
-            temperatura: "Temperatura".to_string(),
             textos: "Textos".to_string(),
             emergencia: "Emergencia".to_string(),
         }
@@ -127,12 +124,31 @@ pub enum Resolucao {
 /// O sorteio é determinístico: com a mesma `semente`, a mesma
 /// sequência de resoluções escolhe sempre os mesmos ficheiros — o
 /// que torna o ar auditável e os testes repetíveis.
+///
+/// **Validade:** quando o resolvedor recebe um
+/// [`RegistroFicheiros`] (ver [`Resolver::com_registros`]), os
+/// ficheiros registados fora da validade **não são escolhidos**:
+/// o rodízio só sorteia entre os válidos e, se nenhum ficheiro
+/// válido existir para o código, `resolver_item` devolve `None` e
+/// [`Resolver::motivo_ultimo_salto`] explica porquê (“fora da
+/// validade”). Ficheiros sem registo no cadastro veiculam sempre
+/// (compatibilidade com o acervo antigo).
 pub struct Resolver<'a> {
     pastas: &'a Pastas,
     registro: &'a RegistroCodigos,
     ficheiros: &'a dyn FileStore,
     semente: u64,
     contador: u64,
+    /// Cadastro de ficheiros (tipo, código, validade), quando a
+    /// aplicação o carrega de `registos.json`. `None` = sem
+    /// verificação de validade.
+    registros: Option<&'a RegistroFicheiros>,
+    /// Instante actual (segundos desde a época Unix, UTC) para a
+    /// verificação de validade. Só usado com `registros`.
+    agora: Option<u64>,
+    /// Motivo do último salto por validade (`None` = o último
+    /// `None` foi por ficheiro em falta, não por validade).
+    motivo_salto: Option<String>,
 }
 
 impl<'a> Resolver<'a> {
@@ -150,7 +166,61 @@ impl<'a> Resolver<'a> {
             ficheiros,
             semente,
             contador: 0,
+            registros: None,
+            agora: None,
+            motivo_salto: None,
         }
+    }
+
+    /// Liga a verificação de validade: o resolvedor passa a
+    /// consultar `registros` e a usar `agora_epoch` (segundos desde
+    /// a época Unix, UTC) como “agora”. Ficheiros registados fora da
+    /// validade deixam de ser escolhidos (ver o cabeçalho do struct).
+    pub fn com_registros(&mut self, registros: &'a RegistroFicheiros, agora_epoch: u64) {
+        self.registros = Some(registros);
+        self.agora = Some(agora_epoch);
+    }
+
+    /// Motivo do último item saltado por validade, se o último
+    /// `resolver_item` devolveu `None` por o ficheiro (ou todos os
+    /// candidatos do rodízio) estar fora da validade. `None` =
+    /// ficheiro em falta (ou o último item resolveu bem).
+    pub fn motivo_ultimo_salto(&self) -> Option<&str> {
+        self.motivo_salto.as_deref()
+    }
+
+    /// `true` se o ficheiro pode veicular agora: sem registo no
+    /// cadastro, ou com registo válido no instante actual.
+    fn ficheiro_valido(&self, caminho: &Path) -> bool {
+        match (self.registros, self.agora) {
+            (Some(registros), Some(agora)) => registros
+                .procurar_por_caminho(caminho)
+                .map(|f| f.esta_valido(agora))
+                .unwrap_or(true),
+            _ => true,
+        }
+    }
+
+    /// Filtra uma lista de nomes de ficheiros de uma pasta,
+    /// removendo os registados fora da validade. Se a lista ficar
+    /// vazia **e** havia candidatos registados fora da validade,
+    /// regista o motivo do salto.
+    fn filtrar_validos(&mut self, pasta: &Path, nomes: Vec<String>) -> Vec<String> {
+        if self.registros.is_none() {
+            return nomes;
+        }
+        let total = nomes.len();
+        let validos: Vec<String> = nomes
+            .into_iter()
+            .filter(|nome| self.ficheiro_valido(&pasta.join(nome)))
+            .collect();
+        if validos.is_empty() && total > 0 {
+            self.motivo_salto = Some(
+                "fora da validade — o ficheiro registado já não está válido (ver o cadastro)"
+                    .to_string(),
+            );
+        }
+        validos
     }
 
     /// Resolve um item do mapa para um ficheiro.
@@ -160,7 +230,8 @@ impl<'a> Resolver<'a> {
     /// ficheiro para o código (o motor salta o item e regista-o no
     /// log, sem parar o ar).
     pub fn resolver_item(&mut self, kind: &MapItemKind, hora: u8, minuto: u8) -> Option<Resolucao> {
-        match kind {
+        self.motivo_salto = None;
+        let resultado = match kind {
             MapItemKind::Vinheta | MapItemKind::VinhetaHoraCerta => self
                 .sortear_audio(&self.pastas.caminho(&self.pastas.vinhetas.clone()), None)
                 .map(Resolucao::Audio),
@@ -172,9 +243,6 @@ impl<'a> Resolver<'a> {
                     .or_else(|| self.primeiro_audio(&pasta, Some(&prefixo_hh)))
                     .map(Resolucao::Audio)
             }
-            MapItemKind::Temperatura => self
-                .primeiro_audio(&self.pastas.caminho(&self.pastas.temperatura.clone()), None)
-                .map(Resolucao::Audio),
             MapItemKind::Comercial(codigo) => {
                 let pasta = self.pastas.caminho(&self.pastas.comerciais.clone());
                 self.por_codigo_numerico(&pasta, codigo)
@@ -196,7 +264,14 @@ impl<'a> Resolver<'a> {
                     .map(Resolucao::Texto)
             }
             MapItemKind::Personalizado { codigo } => self.resolver_personalizado(codigo),
+        };
+        if resultado.is_some() {
+            // Uma tentativa falhada por validade (ex.: o `HHMM` da
+            // hora certa) não deixa motivo quando outra tentativa
+            // do mesmo item resolve bem.
+            self.motivo_salto = None;
         }
+        resultado
     }
 
     /// Resolve um código personalizado (ex.: `VHTV`, `VHTVP1`) a
@@ -208,11 +283,17 @@ impl<'a> Resolver<'a> {
             ModoResolucao::FicheiroExato => {
                 let nome = def.padrao_arquivo.as_deref()?;
                 let caminho = pasta.join(nome);
-                if self.ficheiros.existe(&caminho) {
-                    Some(Resolucao::Audio(caminho))
-                } else {
-                    None
+                if !self.ficheiros.existe(&caminho) {
+                    return None;
                 }
+                if !self.ficheiro_valido(&caminho) {
+                    self.motivo_salto = Some(
+                        "fora da validade — o ficheiro registado já não está válido (ver o cadastro)"
+                            .to_string(),
+                    );
+                    return None;
+                }
+                Some(Resolucao::Audio(caminho))
             }
             ModoResolucao::SorteioNaPasta => self
                 .sortear_audio(&pasta, def.padrao_arquivo.as_deref())
@@ -238,32 +319,41 @@ impl<'a> Resolver<'a> {
     }
 
     /// Primeiro ficheiro de áudio da pasta (alfabético), opcionalmente
-    /// com o prefixo dado.
-    fn primeiro_audio(&self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
-        self.audios_na_pasta(pasta, prefixo)
+    /// com o prefixo dado. Ficheiros registados fora da validade
+    /// são ignorados (ver [`Resolver::com_registros`]).
+    fn primeiro_audio(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
+        let nomes = self.audios_na_pasta(pasta, prefixo);
+        self.filtrar_validos(pasta, nomes)
             .into_iter()
             .next()
             .map(|nome| pasta.join(nome))
     }
 
     /// Primeiro ficheiro qualquer da pasta (para textos).
-    fn primeiro_ficheiro(&self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
-        self.ficheiros
+    /// Ficheiros registados fora da validade são ignorados.
+    fn primeiro_ficheiro(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
+        let nomes: Vec<String> = self
+            .ficheiros
             .listar(pasta)
             .into_iter()
-            .find(|nome| match prefixo {
+            .filter(|nome| match prefixo {
                 Some(p) => nome.starts_with(p),
                 None => true,
             })
+            .collect();
+        self.filtrar_validos(pasta, nomes)
+            .into_iter()
+            .next()
             .map(|nome| pasta.join(nome))
     }
 
     /// Sorteio determinístico: escolhe um ficheiro de áudio da pasta
     /// por `(semente + contador) % n`. O contador avança a cada
     /// sorteio, por isso dois `VH` seguidos no mesmo mapa não tocam
-    /// sempre a mesma vinheta.
+    /// sempre a mesma vinheta. O sorteio só considera ficheiros
+    /// válidos (os registados fora da validade ficam de fora).
     fn sortear_audio(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
-        let ficheiros = self.audios_na_pasta(pasta, prefixo);
+        let ficheiros = self.filtrar_validos(pasta, self.audios_na_pasta(pasta, prefixo));
         if ficheiros.is_empty() {
             return None;
         }
@@ -275,7 +365,7 @@ impl<'a> Resolver<'a> {
     /// Comercial por código numérico: o nome começa pelo código com
     /// zeros à esquerda (`"55"` → `"0055 …"`) ou pelo código tal como
     /// está (`"55 …"`).
-    fn por_codigo_numerico(&self, pasta: &Path, codigo: &str) -> Option<PathBuf> {
+    fn por_codigo_numerico(&mut self, pasta: &Path, codigo: &str) -> Option<PathBuf> {
         let com_zeros = format!("{:0>4}", codigo);
         self.primeiro_audio(pasta, Some(&com_zeros))
             .or_else(|| self.primeiro_audio(pasta, Some(codigo)))
