@@ -110,7 +110,6 @@ fn radio_teste() -> (Pastas, FicheirosFalsos) {
         base.join("HoraCerta"),
         vec!["0600.wav".into(), "0615.wav".into()],
     );
-    mapa.insert(base.join("Temperatura"), vec!["temp.wav".into()]);
     mapa.insert(base.join("Emergencia"), vec!["emergencia.wav".into()]);
     mapa.insert(base.join("Textos"), vec!["02.txt".into()]);
     (pastas, FicheirosFalsos { pastas: mapa })
