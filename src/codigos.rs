@@ -1,8 +1,7 @@
 //! Códigos personalizáveis do mapa (`.txt`) — `src/codigos.rs`.
 //!
 //! Os códigos padrão da emissora, confirmados pelo Roberto em
-//! 08/12/2026, são os do manual do Playlist Digital 5: `VH`, `VHC`,
-//! `HC` e `TEMP`. Este módulo permite criar códigos próprios sem tocar
+//! 08/12/2026, são `VH`, `VHC`, `HC` e `TEMP`. Este módulo permite criar códigos próprios sem tocar
 //! no parser nem na gramática do `.txt` — por exemplo, vinhetas
 //! sazonais de verão numa pasta própria sob o código `VHTV`, e
 //! vinhetas de passagem `VHTVP1`, `VHTVP2`, etc.
@@ -33,7 +32,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Códigos reservados — os 4 padrões do manual do Playlist Digital 5.
+/// Códigos reservados — os 4 códigos padrão da emissora.
 /// Um código personalizado nunca pode ser um destes.
 pub const CODIGOS_RESERVADOS: [&str; 4] = ["VH", "VHC", "HC", "TEMP"];
 
