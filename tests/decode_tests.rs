@@ -1,0 +1,95 @@
+//! Testes de decodificação (`radio-core/src/decode.rs`) com os
+//! ficheiros reais de teste do Play It! (WAV 44100 Hz, estéreo, 2 s)
+//! e com um `.opus` gerado pelo `ffmpeg` (fallback externo).
+
+use radio_core::{decode_file, precisa_fallback_externo, DecodeError};
+use std::path::PathBuf;
+
+fn caminho_fixture(nome: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../play-it/fixtures/audio")
+        .join(nome)
+}
+
+#[test]
+fn decode_wav_musica_teste() {
+    let audio = decode_file(&caminho_fixture("musica-teste.wav"))
+        .expect("o WAV de teste tem de descodificar");
+    assert_eq!(audio.sample_rate, 44100);
+    assert_eq!(audio.channels, 2);
+    assert!((audio.duracao_ms() as i64 - 2000).abs() <= 50);
+    assert!(
+        !audio.samples.iter().all(|s| *s == 0.0),
+        "o tom tem de soar"
+    );
+    assert!(audio.samples.iter().all(|s| s.abs() <= 1.0));
+}
+
+#[test]
+fn decode_wav_vinheta_e_spot() {
+    for nome in ["vinheta-teste.wav", "spot-0055-teste.wav"] {
+        let audio =
+            decode_file(&caminho_fixture(nome)).expect("o WAV de teste tem de descodificar");
+        assert_eq!(audio.sample_rate, 44100);
+        assert_eq!(audio.duracao_ms(), 2000);
+    }
+}
+
+#[test]
+fn decode_ficheiro_inexistente_da_erro() {
+    let erro = decode_file(&PathBuf::from("ficheiro-que-nao-existe.wav")).unwrap_err();
+    assert!(matches!(erro, DecodeError::NaoEncontrado(_)));
+}
+
+#[test]
+fn opus_pede_fallback_externo() {
+    // Gerar um .opus de 1 s com o ffmpeg (só para o teste).
+    let dir = std::env::temp_dir().join("radio_core_teste_opus");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("criar pasta de teste");
+    let opus = dir.join("whatsapp.opus");
+    let estado = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:a",
+            "libopus",
+            opus.to_str().unwrap(),
+        ])
+        .status()
+        .expect("correr o ffmpeg");
+    assert!(estado.success(), "o ffmpeg tem de gerar o .opus de teste");
+    assert!(precisa_fallback_externo(&opus));
+    let erro = decode_file(&opus).unwrap_err();
+    assert!(
+        matches!(erro, DecodeError::PrecisaFallbackExterno { .. }),
+        "o .opus tem de pedir o fallback externo, não falhar como corrompido: {erro:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reamostrar_para_metade_da_taxa() {
+    let audio = decode_file(&caminho_fixture("musica-teste.wav")).unwrap();
+    let metade = audio.reamostrar_para(22050, 2);
+    assert_eq!(metade.sample_rate, 22050);
+    assert_eq!(metade.channels, 2);
+    assert!((metade.frames() as i64 - audio.frames() as i64 / 2).abs() <= 2);
+    let mono = audio.reamostrar_para(44100, 1);
+    assert_eq!(mono.channels, 1);
+    assert_eq!(mono.frames(), audio.frames());
+}
+
+#[test]
+fn silencio_e_silencio() {
+    let audio = radio_core::DecodedAudio::silencio(1000, 44100, 2);
+    assert_eq!(audio.duracao_ms(), 1000);
+    assert!(audio.e_silencio());
+    let tom = decode_file(&caminho_fixture("musica-teste.wav")).unwrap();
+    assert!(!tom.e_silencio());
+}
