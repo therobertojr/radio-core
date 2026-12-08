@@ -1,14 +1,17 @@
 //! Códigos personalizáveis do mapa (`.txt`) — `src/codigos.rs`.
 //!
 //! Os códigos padrão da emissora, confirmados pelo Roberto em
-//! 08/12/2026, são `VH`, `VHC`, `HC` e `TEMP`. Este módulo permite criar códigos próprios sem tocar
+//! 08/12/2026, são `VH`, `VHC`, `HC`. O código `TEMP` (temperatura)
+//! foi descontinuado a pedido da emissora em 08/12/2026: deixou de
+//! resolver e deixou de ser um código padrão, mas continua reservado
+//! para não poder ser recriado com outro significado. Este módulo permite criar códigos próprios sem tocar
 //! no parser nem na gramática do `.txt` — por exemplo, vinhetas
 //! sazonais de verão numa pasta própria sob o código `VHTV`, e
 //! vinhetas de passagem `VHTVP1`, `VHTVP2`, etc.
 //!
 //! # Como funciona
 //!
-//! - Os 4 códigos padrão vivem sempre no [`RegistroCodigos::padrao`]
+//! - Os 3 códigos padrão vivem sempre no [`RegistroCodigos::padrao`]
 //!   e não podem ser apagados nem redefinidos.
 //! - Os códigos personalizados vivem num ficheiro JSON
 //!   (`codigos.json`, ver [`RegistroCodigos::carregar_de_ficheiro`]) e
@@ -32,7 +35,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Códigos reservados — os 4 códigos padrão da emissora.
+/// Códigos reservados — os 3 códigos padrão da emissora mais o
+/// `TEMP`, descontinuado: `TEMP` já não resolve nem é um código
+/// padrão, mas continua reservado para não poder ser recriado com
+/// outro significado (os mapas antigos ainda o contêm).
 /// Um código personalizado nunca pode ser um destes.
 pub const CODIGOS_RESERVADOS: [&str; 4] = ["VH", "VHC", "HC", "TEMP"];
 
@@ -48,8 +54,6 @@ pub enum TipoCodigo {
     VinhetaHora,
     /// Hora certa (voz).
     HoraCerta,
-    /// Temperatura.
-    Temperatura,
     /// Comercial / spot.
     Comercial,
     /// Música.
@@ -172,7 +176,7 @@ pub fn validar_codigo(codigo: &str) -> Result<String, String> {
 
 /// O registro de códigos que o parser e o Play It! usam.
 ///
-/// Junta os 4 códigos padrão (sempre presentes) com os códigos
+/// Junta os 3 códigos padrão (sempre presentes) com os códigos
 /// personalizados carregados de `codigos.json`. O registo é só dados:
 /// não toca no disco excepto nas funções `carregar_*` / `guardar_*`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +184,7 @@ pub struct RegistroCodigos {
     /// Versão do formato do ficheiro JSON (actual: `1`).
     #[serde(default = "versao_actual")]
     pub versao: u8,
-    /// Os 4 códigos padrão (`VH`, `VHC`, `HC`, `TEMP`). Não vão para o
+    /// Os 3 códigos padrão (`VH`, `VHC`, `HC`). Não vão para o
     /// ficheiro JSON — são reconstruídos sempre que o registro é
     /// criado ou carregado — e por isso este campo é `#[serde(skip)]`.
     #[serde(skip)]
@@ -195,7 +199,7 @@ fn versao_actual() -> u8 {
 }
 
 impl Default for RegistroCodigos {
-    /// O registro por omissão é o registro padrão (4 códigos, sem
+    /// O registro por omissão é o registro padrão (3 códigos, sem
     /// personalizados) — nunca um registro vazio sem os padrões.
     fn default() -> Self {
         Self::padrao()
@@ -203,7 +207,7 @@ impl Default for RegistroCodigos {
 }
 
 impl RegistroCodigos {
-    /// O registro padrão: só os 4 códigos da emissora, sem
+    /// O registro padrão: só os 3 códigos da emissora, sem
     /// personalizados. É o que [`crate::map_parser::parse_map`] usa
     /// quando não recebe outro registro.
     pub fn padrao() -> Self {
@@ -214,7 +218,7 @@ impl RegistroCodigos {
         }
     }
 
-    /// Os 4 códigos padrão, como [`CodigoPersonalizado`]s.
+    /// Os 3 códigos padrão, como [`CodigoPersonalizado`]s.
     pub fn codigos_padrao() -> Vec<CodigoPersonalizado> {
         vec![
             CodigoPersonalizado {
@@ -241,14 +245,6 @@ impl RegistroCodigos {
                 padrao_arquivo: None,
                 modo: ModoResolucao::FicheiroExato,
             },
-            CodigoPersonalizado {
-                codigo: "TEMP".to_string(),
-                descricao: "Temperatura".to_string(),
-                tipo: TipoCodigo::Temperatura,
-                pasta: "Temperatura".to_string(),
-                padrao_arquivo: None,
-                modo: ModoResolucao::SorteioNaPasta,
-            },
         ]
     }
 
@@ -265,7 +261,7 @@ impl RegistroCodigos {
         self.personalizados.iter().find(|c| c.codigo == normalizado)
     }
 
-    /// Todos os códigos conhecidos: os 4 padrões + os personalizados.
+    /// Todos os códigos conhecidos: os 3 padrões + os personalizados.
     pub fn todos(&self) -> Vec<&CodigoPersonalizado> {
         let mut todos: Vec<&CodigoPersonalizado> = self.padroes.iter().collect();
         todos.extend(self.personalizados.iter());
@@ -287,7 +283,7 @@ impl RegistroCodigos {
         Ok(())
     }
 
-    /// Remove um código personalizado. Os 4 padrões não podem ser
+    /// Remove um código personalizado. Os 3 padrões não podem ser
     /// removidos. Devolve `true` se removeu alguma coisa.
     pub fn remover(&mut self, codigo: &str) -> bool {
         let normalizado = codigo.trim().to_ascii_uppercase();
@@ -333,7 +329,7 @@ impl RegistroCodigos {
     /// Lê um registro a partir de uma string JSON.
     ///
     /// Formato aceite: `{"versao": 1, "personalizados": [...]}`.
-    /// Os 4 padrões não vêm no ficheiro — são sempre adicionados pelo
+    /// Os 3 padrões não vêm no ficheiro — são sempre adicionados pelo
     /// [`RegistroCodigos::padrao`].
     pub fn carregar_de_json(json: &str) -> Result<Self, String> {
         let mut registro: Self =
