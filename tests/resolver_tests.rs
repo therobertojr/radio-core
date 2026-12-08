@@ -51,7 +51,6 @@ fn radio_teste() -> (Pastas, FicheirosFalsos, RegistroCodigos) {
         base.join("HoraCerta"),
         vec!["0600.mp3".into(), "0615.mp3".into()],
     );
-    mapa.insert(base.join("Temperatura"), vec!["temp.mp3".into()]);
     mapa.insert(base.join("Musicas"), vec!["1234 - Musica.mp3".into()]);
     mapa.insert(base.join("Trilhas"), vec!["01.mp3".into()]);
     mapa.insert(base.join("Textos"), vec!["02.txt".into(), "02.rtf".into()]);
