@@ -12,7 +12,7 @@ do mesmo ficheiro. O Play It! lê o `.txt` puro, sem precisar do
 Make It! instalado.
 
 > ✅ **Confirmado com a emissora em 08/12/2026:** os códigos
-> `VH` / `VHC` / `HC` / `TEMP` são os códigos padrão da emissora.
+> `VH` / `VHC` / `HC` são os códigos padrão da emissora. O código `TEMP` (temperatura) foi descontinuado em 08/12/2026 e já não resolve — mapas com `TEMP` dão um aviso de validação.
 > Além disso, os códigos são **personalizáveis** — ver
 > §2.5 (ex.: `VHTV`, `VHTVP1`, `VHTVP2`).
 
@@ -51,7 +51,7 @@ Ficheiros no disco (exemplo do guia §7):
 ```text
 # Comentário — linha que começa com # é ignorada
 # Formato: HH:MM <item>[, <item> ...]
-# item = código numérico (comercial) | VH | VHC | HC | TEMP | TRILHA:<codigo> | TEXTO:<codigo> | MUS:<codigo>
+# item = código numérico (comercial) | VH | VHC | HC | TRILHA:<codigo> | TEXTO:<codigo> | MUS:<codigo>
 ```
 
 - Uma linha por horário de break; os itens são tocados na ordem em
@@ -72,7 +72,6 @@ Ficheiros no disco (exemplo do guia §7):
 | `VH` | Vinheta de hora / vinheta genérica | Pasta `Vinhetas/` — sorteio ou ficheiro `VH.mp3` |
 | `VHC` | Vinheta de hora certa | Pasta `Vinhetas/` |
 | `HC` | Hora certa (voz) | Pasta `HoraCerta/` — ficheiros `HH` + `MM` |
-| `TEMP` | Temperatura | Pasta `Temperatura/` |
 | `55`, `23`… | Comercial / spot por código numérico | Pasta `Comerciais/` — ficheiro cujo nome começa pelo código, ex.: `0055 - Cliente X.mp3` |
 | `MUS:<codigo>` | Música por código **[proposta]** | Pasta `Musicas/` |
 | `TRILHA:<codigo>` | Trilha | Pasta `Trilhas/` |
@@ -101,7 +100,7 @@ ficheiro.**
 06:00 VH, 55, 23, VH, 62, 12, VH, 42, VHC, HC
 06:15 VH, 45, HC, 18, 03, VHC, HC
 07:00 VH, 12, 42, 55, 23, 62, VHC, HC
-07:30 VH, 23, TEMP, 62, VHC, HC
+07:30 VH, 23, 62, VHC, HC
 08:00 VH, 23, 62, 12, 42, 55, VHC, HC
 12:00 VH, 55, 23, TRILHA:01, TEXTO:02, VHC, HC
 18:00 VH, 62, 12, 42, VHC, HC
@@ -114,7 +113,7 @@ Este exemplo é o ficheiro `fixtures/exemplo-mapa-2026-12-08-seg.txt`.
 ### 2.5 Códigos personalizáveis
 
 **Confirmado pelo Roberto em 08/12/2026:** os códigos da emissora são
-os padrões `VH` / `VHC` / `HC` / `TEMP` — mas têm de ser
+os padrões `VH` / `VHC` / `HC` — mas têm de ser
 personalizáveis. O uso típico são vinhetas sazonais: no verão, uma
 pasta própria sob o código `VHTV`, e vinhetas de passagem `VHTVP1`,
 `VHTVP2`, etc. No inverno, o equivalente seria `VHTI`.
@@ -158,7 +157,7 @@ ao lado dos mapas (o `radio-core` lê-o com
 
 **Campos:** `codigo` (o código no mapa); `descricao` (texto para o
 operador); `tipo` (`Vinheta` | `VinhetaHora` | `HoraCerta` |
-`Temperatura` | `Comercial` | `Musica` | `Trilha` | `Texto` |
+`Comercial` | `Musica` | `Trilha` | `Texto` |
 `PastaSorteio`); `pasta` (relativa à pasta da rádio, ex.:
 `Vinhetas/Verao`); `padrao_arquivo` (ficheiro exato dentro da pasta,
 só no modo `FicheiroExato`; `null` nos outros modos);
