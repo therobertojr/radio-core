@@ -86,7 +86,7 @@ pub struct Pastas {
     pub temperatura: String,
     /// Pasta dos textos ao vivo.
     pub textos: String,
-    /// Pasta da playlist de emergência.
+    /// Pasta da fila de emergência.
     pub emergencia: String,
 }
 
@@ -281,7 +281,7 @@ impl<'a> Resolver<'a> {
             .or_else(|| self.primeiro_audio(pasta, Some(codigo)))
     }
 
-    /// Ficheiros de áudio da playlist de emergência, por ordem
+    /// Ficheiros de áudio da fila de emergência, por ordem
     /// alfabética (o motor percorre-os em ciclo).
     pub fn ficheiros_emergencia(&self) -> Vec<PathBuf> {
         let pasta = self.pastas.caminho(&self.pastas.emergencia.clone());
