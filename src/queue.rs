@@ -2,7 +2,7 @@
 //!
 //! A fila é a ordem do que vai ao ar. As fontes, por prioridade
 //! (guia §4.2), são: (1) mapa/grade do dia, (2) inserção manual do
-//! operador, (3) sorteio automático quando a fila esvazia, (4) playlist
+//! operador, (3) sorteio automático quando a fila esvazia, (4) fila
 //! de emergência.
 //!
 //! # Regra de ouro: um ficheiro em falta nunca trava a fila
@@ -58,7 +58,7 @@ pub enum QueueOrigin {
     Manual,
     /// Sorteio automático (fila esvaziou).
     Sorteio,
-    /// Playlist de emergência (silêncio ou falha).
+    /// Fila de emergência (silêncio ou falha).
     Emergencia,
 }
 
