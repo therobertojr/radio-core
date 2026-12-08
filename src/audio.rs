@@ -52,6 +52,7 @@ pub trait AudioSink {
 /// - **De parede** ([`Clock::wall_clock_iso8601`]) — só para exibir a
 ///   hora e para os blocos `FIXO`. A deriva corrige-se ao carregar a
 ///   grade do dia.
+///
 /// O relógio é `Send` pelo mesmo motivo que o descodificador: o
 /// motor atravessa threads na camada Tauri.
 pub trait Clock: Send {
