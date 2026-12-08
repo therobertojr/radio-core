@@ -1,6 +1,7 @@
 //! Testes do parser do mapa `.txt` — os 5 casos mínimos de
 //! `docs/FORMATO-TXT.md` §5 (guia §8.4, Prompt 1).
 
+use radio_core::codigos::validar_codigo;
 use radio_core::map_parser::{
     format_map, map_to_json, parse_grade_blocks, parse_map, GradeRule, MapItemKind,
 };
@@ -115,6 +116,29 @@ fn codigo_desconhecido_da_erro_com_linha_sem_impedir_o_resto() {
         map.entries[1].items[0].kind,
         MapItemKind::Comercial("45".into())
     );
+}
+
+// 4b. TEMP descontinuado (08/12/2026, a pedido da emissora): dá um
+// aviso próprio de descontinuação, o item é descartado e o resto do
+// mapa continua a ser lido — como um código desconhecido, mas com a
+// mensagem certa para o operador saber o que retirar.
+#[test]
+fn temp_descontinuado_da_aviso_proprio_sem_impedir_o_resto() {
+    let input = "06:00 VH, 55\n06:15 TEMP, 45\n06:30 VH, 23\n";
+    let (map, errors) = parse_map(input);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].line, 2);
+    assert!(!errors[0].fatal);
+    assert!(errors[0].message.contains("TEMP descontinuado"));
+    assert_eq!(map.entries.len(), 3);
+    assert_eq!(map.entries[1].items.len(), 1);
+    assert_eq!(
+        map.entries[1].items[0].kind,
+        MapItemKind::Comercial("45".into())
+    );
+    // TEMP continua reservado: não pode ser recriado como código
+    // personalizado com outro significado.
+    assert!(validar_codigo("TEMP").is_err());
 }
 
 // 5. Ida e volta: um `.txt` lido pelo parser, escrito de volta com
