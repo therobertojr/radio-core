@@ -20,7 +20,7 @@
 //!
 //! - Falha de um ficheiro **nunca** para o ar: o item é saltado,
 //!   registado no log e o motor segue para o próximo.
-//! - Silêncio > N segundos → playlist de emergência + alerta no log.
+//! - Silêncio > N segundos → fila de emergência + alerta no log.
 //! - O log de execução ([`PlayLog`]) é a fonte da verdade do que foi
 //!   ao ar — é ele que o Record It! lê depois (guia §6.3).
 //! - Pontos não-destrutivos ([`CuePoints`]: início/fim, fades) são
@@ -115,6 +115,12 @@ pub struct ItemResolvido {
     pub duracao_ms: Option<u64>,
     /// Pontos não-destrutivos (início/fim, fades).
     pub cue: CuePoints,
+    /// Ganho linear do item (1.0 = volume original; 0.5 = metade).
+    /// Definido por botão dos Spaces/botoneira ou pelo operador.
+    pub ganho: f32,
+    /// `true` = o item repete em loop até o operador o parar/pular
+    /// (trilhas na botoneira). Conta uma só execução no log.
+    pub repetir: bool,
 }
 
 /// Resumo de um item, para a UI (serializável).
@@ -151,7 +157,7 @@ pub struct EstadoMotor {
     pub fila: Vec<ResumoItem>,
     /// Silêncio contínuo acumulado (ms).
     pub silencio_ms: u64,
-    /// `true` enquanto toca a playlist de emergência.
+    /// `true` enquanto toca a fila de emergência.
     pub emergencia_ativa: bool,
     /// Nº de entradas no log de execução.
     pub total_log: usize,
@@ -212,6 +218,8 @@ fn titulo_do_mapa(kind: &MapItemKind, caminho: Option<&Path>) -> String {
 struct EmExecucao {
     item: ItemResolvido,
     audio: DecodedAudio,
+    /// Frame onde o item começa (com o `start_ms` aplicado).
+    inicio: usize,
     /// Posição atual, em frames (já com o `start_ms` aplicado).
     pos: usize,
     /// Frame onde o item acaba (com o `end_ms` aplicado).
@@ -278,7 +286,7 @@ impl PlayoutEngine {
         }
     }
 
-    /// Define a playlist de emergência (ficheiros percorridos em
+    /// Define a fila de emergência (ficheiros percorridos em
     /// ciclo quando há silêncio > limite). A lista vem do resolvedor
     /// (`Resolver::ficheiros_emergencia`).
     pub fn definir_emergencia(&mut self, ficheiros: Vec<PathBuf>) {
@@ -359,6 +367,8 @@ impl PlayoutEngine {
                             e_texto: false,
                             duracao_ms: None,
                             cue: CuePoints::default(),
+                            ganho: 1.0,
+                            repetir: false,
                         });
                     }
                     Some(Resolucao::Texto(caminho)) => {
@@ -375,6 +385,8 @@ impl PlayoutEngine {
                             e_texto: true,
                             duracao_ms: None,
                             cue: CuePoints::default(),
+                            ganho: 1.0,
+                            repetir: false,
                         });
                     }
                     None => {
@@ -407,6 +419,8 @@ impl PlayoutEngine {
             e_texto: false,
             duracao_ms: None,
             cue: CuePoints::default(),
+            ganho: 1.0,
+            repetir: false,
         });
     }
 
@@ -418,6 +432,20 @@ impl PlayoutEngine {
         titulo: String,
         caminho: Option<PathBuf>,
         origem: QueueOrigin,
+    ) {
+        self.adicionar_urgente_com_opcoes(kind, titulo, caminho, origem, 1.0, false);
+    }
+
+    /// Como `adicionar_urgente`, mas com ganho (volume) e loop próprios
+    /// — é o caminho dos botões dos Spaces/botoneira.
+    pub fn adicionar_urgente_com_opcoes(
+        &mut self,
+        kind: QueueItemKind,
+        titulo: String,
+        caminho: Option<PathBuf>,
+        origem: QueueOrigin,
+        ganho: f32,
+        repetir: bool,
     ) {
         self.fila.push_front(ItemResolvido {
             queue_item: QueueItem {
@@ -431,9 +459,71 @@ impl PlayoutEngine {
             e_texto: false,
             duracao_ms: None,
             cue: CuePoints::default(),
+            ganho: ganho.clamp(0.0, 2.0),
+            repetir,
         });
         self.proximo_precarregado = None;
         self.proximo_item = None;
+    }
+
+    /// Move um item dentro da fila (`de` → `para`, índices da fila
+    /// como a UI os vê: 0 = próximo a ir ao ar). O item atual não se
+    /// move. Se a frente da fila muda, o pré-carregamento é invalidado
+    /// (o próximo volta a ser decodificado). Devolve `false` com
+    /// índices inválidos ou iguais.
+    pub fn mover_na_fila(&mut self, de: usize, para: usize) -> bool {
+        if de == para || de >= self.fila.len() || para >= self.fila.len() {
+            return false;
+        }
+        let Some(item) = self.fila.remove(de) else {
+            return false;
+        };
+        self.fila.insert(para, item);
+        if de == 0 || para == 0 {
+            self.proximo_precarregado = None;
+            self.proximo_item = None;
+        }
+        true
+    }
+
+    /// Ganho (volume) de um item da fila, por índice (0 = próximo).
+    pub fn definir_ganho_na_fila(&mut self, index: usize, ganho: f32) -> bool {
+        if let Some(item) = self.fila.get_mut(index) {
+            item.ganho = ganho.clamp(0.0, 2.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ganho (volume) do item que está no ar neste momento.
+    pub fn definir_ganho_atual(&mut self, ganho: f32) -> bool {
+        if let Some(atual) = self.atual.as_mut() {
+            atual.item.ganho = ganho.clamp(0.0, 2.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Liga/desliga o loop de um item da fila, por índice (0 = próximo).
+    pub fn definir_repetir_na_fila(&mut self, index: usize, repetir: bool) -> bool {
+        if let Some(item) = self.fila.get_mut(index) {
+            item.repetir = repetir;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Liga/desliga o loop do item que está no ar neste momento.
+    pub fn definir_repetir_atual(&mut self, repetir: bool) -> bool {
+        if let Some(atual) = self.atual.as_mut() {
+            atual.item.repetir = repetir;
+            true
+        } else {
+            false
+        }
     }
 
     /// Remove o item da fila na posição `index` (0 = próximo a ir ao
@@ -578,7 +668,7 @@ impl PlayoutEngine {
     /// - Fim de um item → regista-o no log e avança para o próximo.
     /// - Crossfade: nos últimos `crossfade_ms`, mistura o próximo
     ///   item pré-carregado (ganho linear).
-    /// - Silêncio contínuo > limite → playlist de emergência.
+    /// - Silêncio contínuo > limite → fila de emergência.
     pub fn renderizar(&mut self, n_frames: usize) -> Vec<f32> {
         let canais = self.config.channels as usize;
         let mut saida = vec![0.0f32; n_frames * canais];
@@ -602,6 +692,12 @@ impl PlayoutEngine {
             };
             let restantes = atual.fim.saturating_sub(atual.pos);
             if restantes == 0 {
+                // Item em loop: volta ao início em vez de avançar.
+                if atual.item.repetir {
+                    atual.pos = atual.inicio;
+                    atual.proximo_consumido = 0;
+                    continue;
+                }
                 self.terminar_atual();
                 self.avancar();
                 if self.atual.is_none() {
@@ -610,9 +706,11 @@ impl PlayoutEngine {
                 continue;
             }
             // Crossfade: se o próximo está pré-carregado e o item atual
-            // está nos últimos `crossfade_ms`, misturar.
-            let em_crossfade =
-                self.proximo_precarregado.is_some() && restantes <= self.crossfade_frames();
+            // está nos últimos `crossfade_ms`, misturar. Itens em loop
+            // não fazem crossfade (o próximo só entra quando o loop pára).
+            let em_crossfade = self.proximo_precarregado.is_some()
+                && !atual.item.repetir
+                && restantes <= self.crossfade_frames();
             let bloco = (n_frames - i).min(restantes);
             if em_crossfade {
                 self.renderizar_crossfade(&mut saida, i, bloco);
@@ -622,6 +720,14 @@ impl PlayoutEngine {
             i += bloco;
             let terminado = self.atual.as_ref().map(|a| a.pos >= a.fim).unwrap_or(true);
             if terminado {
+                // Item em loop: volta ao início sem registar novo fim.
+                if self.atual.as_ref().map(|a| a.item.repetir).unwrap_or(false) {
+                    if let Some(atual) = self.atual.as_mut() {
+                        atual.pos = atual.inicio;
+                        atual.proximo_consumido = 0;
+                    }
+                    continue;
+                }
                 self.terminar_atual();
                 self.avancar();
                 if self.atual.is_none() {
@@ -745,7 +851,7 @@ impl PlayoutEngine {
         }
     }
 
-    /// Próximo item da playlist de emergência (em ciclo).
+    /// Próximo item da fila de emergência (em ciclo).
     fn proximo_emergencia(&mut self) -> Option<ItemResolvido> {
         if self.emergencia.is_empty() {
             return None;
@@ -767,6 +873,8 @@ impl PlayoutEngine {
             e_texto: false,
             duracao_ms: None,
             cue: CuePoints::default(),
+            ganho: 1.0,
+            repetir: false,
         })
     }
 
@@ -814,6 +922,7 @@ impl PlayoutEngine {
         self.atual = Some(EmExecucao {
             item,
             audio,
+            inicio,
             pos,
             fim,
             inicio_crossfade,
@@ -905,9 +1014,10 @@ impl PlayoutEngine {
             .fade_out_ms
             .map(|ms| (ms as usize * taxa) / 1000)
             .unwrap_or(0);
+        let ganho_item = atual.item.ganho;
         for i in 0..bloco {
             let pos = atual.pos + i;
-            let mut ganho = 1.0f32;
+            let mut ganho = ganho_item;
             if fade_in > 0 && pos < fade_in {
                 ganho *= pos as f32 / fade_in as f32;
             }
@@ -933,7 +1043,9 @@ impl PlayoutEngine {
             self.renderizar_direto(saida, inicio, bloco);
             return;
         };
+        let ganho_proximo_item = self.proximo_item.as_ref().map(|i| i.ganho).unwrap_or(1.0);
         let atual = self.atual.as_mut().expect("atual verificado");
+        let ganho_atual_item = atual.item.ganho;
         let duracao_crossfade = (atual.fim - atual.inicio_crossfade).max(1);
         let proximo_inicio = atual.proximo_consumido;
         for i in 0..bloco {
@@ -943,9 +1055,9 @@ impl PlayoutEngine {
             let ganho_proximo = 1.0 - ganho_atual;
             let idx_proximo = proximo_inicio + i;
             for ch in 0..canais {
-                let a = atual.audio.samples[pos * canais + ch] * ganho_atual;
+                let a = atual.audio.samples[pos * canais + ch] * ganho_atual * ganho_atual_item;
                 let b = if idx_proximo * canais + ch < proximo.samples.len() {
-                    proximo.samples[idx_proximo * canais + ch] * ganho_proximo
+                    proximo.samples[idx_proximo * canais + ch] * ganho_proximo * ganho_proximo_item
                 } else {
                     0.0
                 };
@@ -985,7 +1097,7 @@ impl PlayoutEngine {
             ended_at: Some(agora),
             track_code: None,
             title_snapshot: format!(
-                "Silêncio de {} ms no ar — playlist de emergência",
+                "Silêncio de {} ms no ar — fila de emergência",
                 self.silencio_ms
             ),
             artist_snapshot: String::new(),
