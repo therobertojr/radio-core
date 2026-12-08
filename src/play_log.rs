@@ -12,7 +12,9 @@
 //! assinala a divergência em vez de a esconder.
 //!
 //! [`PlayLog::to_csv`] exporta o log em CSV (RFC 4180) para conferência
-//! e para alimentar o comprovante de anunciante e o relatório ECAD.
+//! e para alimentar o comprovante de anunciante e o relatório ECAD;
+//! [`PlayLog::from_csv`] lê esse formato de volta (é o Record It! que
+//! o usa para ler o log do dia).
 
 use crate::queue::QueueOrigin;
 use serde::{Deserialize, Serialize};
@@ -117,6 +119,99 @@ impl PlayLog {
         }
         out
     }
+
+    /// Lê um log no formato de [`PlayLog::to_csv`] (o formato que o
+    /// Record It! lê do ficheiro do dia). Devolve `Err` com a
+    /// mensagem em pt-BR se o cabeçalho não for o esperado ou se uma
+    /// linha tiver o nº de colunas errado.
+    pub fn from_csv(texto: &str) -> Result<Self, String> {
+        let mut linhas = texto.lines();
+        let cabecalho = linhas
+            .next()
+            .ok_or_else(|| "CSV do log vazio.".to_string())?;
+        let esperado = "started_at,ended_at,track_code,title_snapshot,artist_snapshot,\
+             sha256_snapshot,item_type,origin,operator,aired,cut_reason";
+        if cabecalho.trim() != esperado {
+            return Err(format!(
+                "Cabeçalho do CSV do log inesperado: {cabecalho:?}. Esperado: {esperado:?}."
+            ));
+        }
+        let mut log = PlayLog::new();
+        for (idx, linha) in linhas.enumerate() {
+            if linha.trim().is_empty() {
+                continue;
+            }
+            let campos = parse_csv_linha(linha);
+            if campos.len() != 11 {
+                return Err(format!(
+                    "Linha {} do CSV do log tem {} colunas (esperadas 11).",
+                    idx + 2,
+                    campos.len()
+                ));
+            }
+            let origem = match campos[7].as_str() {
+                "programado" => QueueOrigin::Programado,
+                "manual" => QueueOrigin::Manual,
+                "sorteio" => QueueOrigin::Sorteio,
+                "emergencia" => QueueOrigin::Emergencia,
+                outro => {
+                    return Err(format!(
+                        "Origem desconhecida na linha {} do CSV do log: {outro:?}.",
+                        idx + 2
+                    ))
+                }
+            };
+            log.push(PlayLogEntry {
+                started_at: campos[0].clone(),
+                ended_at: none_se_vazio(&campos[1]),
+                track_code: none_se_vazio(&campos[2]),
+                title_snapshot: campos[3].clone(),
+                artist_snapshot: campos[4].clone(),
+                sha256_snapshot: none_se_vazio(&campos[5]),
+                item_type: campos[6].clone(),
+                origin: origem,
+                operator: campos[8].clone(),
+                aired: campos[9] == "true",
+                cut_reason: none_se_vazio(&campos[10]),
+            });
+        }
+        Ok(log)
+    }
+}
+
+fn none_se_vazio(valor: &str) -> Option<String> {
+    if valor.is_empty() {
+        None
+    } else {
+        Some(valor.to_string())
+    }
+}
+
+/// Lê uma linha CSV (RFC 4180) em campos (com aspas duplas).
+fn parse_csv_linha(linha: &str) -> Vec<String> {
+    let mut campos = Vec::new();
+    let mut atual = String::new();
+    let mut entre_aspas = false;
+    let mut chars = linha.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if entre_aspas => {
+                if chars.peek() == Some(&'"') {
+                    atual.push('"');
+                    chars.next();
+                } else {
+                    entre_aspas = false;
+                }
+            }
+            '"' => entre_aspas = true,
+            ',' if !entre_aspas => {
+                campos.push(std::mem::take(&mut atual));
+            }
+            _ => atual.push(c),
+        }
+    }
+    campos.push(atual);
+    campos
 }
 
 fn csv_escape(value: &str) -> String {
