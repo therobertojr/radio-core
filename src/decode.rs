@@ -47,7 +47,7 @@ pub struct DecodedAudio {
 
 impl DecodedAudio {
     /// Áudio de silêncio com a duração dada (usado nos testes e na
-    /// playlist de emergência quando não há ficheiro).
+    /// fila de emergência quando não há ficheiro).
     pub fn silencio(duracao_ms: u64, sample_rate: u32, channels: u16) -> Self {
         let frames = (duracao_ms as usize * sample_rate as usize) / 1000;
         Self {
