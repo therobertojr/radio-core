@@ -41,7 +41,7 @@ pub struct PlayLogEntry {
     /// ex.: texto ao vivo ou fonte externa).
     pub sha256_snapshot: Option<String>,
     /// Tipo do item (`"musica"`, `"comercial"`, `"vinheta"`,
-    /// `"hora_certa"`, `"temperatura"`, `"texto"`, `"trilha"`, ...).
+    /// `"hora_certa"`, `"texto"`, `"trilha"`, ...).
     pub item_type: String,
     /// Origem do item (programado, manual, sorteio, emergência).
     pub origin: QueueOrigin,
