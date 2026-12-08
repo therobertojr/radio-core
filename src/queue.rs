@@ -22,8 +22,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-/// Tipo de item da fila — o mesmo vocabulário do Áudio Master
-/// (música, comercial, vinheta, hora certa, temperatura, texto, trilha).
+/// Tipo de item da fila
+/// (música, comercial, vinheta, hora certa, texto, trilha).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueItemKind {
     /// Música.
@@ -36,8 +36,6 @@ pub enum QueueItemKind {
     VinhetaHoraCerta,
     /// Hora certa (voz).
     HoraCerta,
-    /// Temperatura.
-    Temperatura,
     /// Texto ao vivo (teleprompter).
     TextoAoVivo,
     /// Trilha (música de fundo).
@@ -49,7 +47,7 @@ pub enum QueueItemKind {
 }
 
 /// Origem de um item da fila — registada no log de execução para a
-/// auditoria (igual aos “Blocos Executados” do Áudio Master).
+/// auditoria (como nos “Blocos Executados” do relatório de execução).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueOrigin {
     /// Veio do mapa/grade do dia.
