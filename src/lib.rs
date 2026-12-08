@@ -34,7 +34,7 @@
 //! | [`ring`] | Ring buffer SPSC para o callback de áudio (só drena) |
 //! | [`engine`] | Motor de playout (fila, crossfade, silêncio, emergência) |
 //! | [`recorder`] | Gravação do mix bus em WAV, com corte e SHA-256 |
-//! | [`relatorio`] | Relatórios do log (músicas, spots, ECAD em CSV) |
+//! | [`relatorio`] | Relatórios do log (músicas, spots, auditoria agregada por ficheiro em CSV) |
 
 pub mod audio;
 pub mod codigos;
@@ -75,7 +75,8 @@ pub use registro_ficheiros::{
     FUSO_EMISSORA_MIN, NOME_FICHEIRO_REGISTO,
 };
 pub use relatorio::{
-    relatorio_ecad_csv, relatorio_musicas, relatorio_spots, LinhaMusica, LinhaSpot,
+    relatorio_auditoria, relatorio_auditoria_csv, relatorio_ecad_csv, relatorio_musicas,
+    relatorio_spots, LinhaAuditoria, LinhaMusica, LinhaSpot,
 };
 pub use resolver::{e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver};
 pub use ring::RingBuffer;
