@@ -2,6 +2,13 @@
 
 # ⚠️ A CONFIRMAR — NÃO INVENTAR O LAYOUT DEFINITIVO
 
+> **EM PAUSA (decisão da emissora, 08/12/2026):** a exportação
+> `.exp` é desnecessária por enquanto e está fora do âmbito de
+> entrega. O relatório de auditoria é o CSV simples
+> (`relatorio_auditoria_csv`, no `relatorio.rs`). Este documento e o
+> código de validação (`src/ecad.rs`) ficam guardados para o dia em
+> que a emissora voltar a precisar da exportação.
+
 **Estado:** o layout real do ficheiro `.exp` **ainda não foi confirmado
 com o ECAD nem com um ficheiro `.exp` real da emissora.**
 
@@ -15,8 +22,7 @@ Por isso, neste momento:
 ## O que falta fazer (decisão humana)
 
 1. Confirmar o layout atual do `.exp` com o ECAD ou obter um ficheiro
-   `.exp` real da emissora (o Áudio Master gera `.exp` com validação de
-   layout — ver se a emissora já tem um exemplo válido).
+   `.exp` real da emissora (ver se a emissora já tem um exemplo válido).
 2. Documentar o layout **neste ficheiro**: ordem e tamanho dos campos,
    separadores, codificação, quebras de linha e exemplo de linha real
    (anonimizado se preciso).
