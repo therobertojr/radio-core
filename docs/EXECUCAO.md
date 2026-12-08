@@ -12,7 +12,7 @@ cargo test
 Corre os testes de integração em `tests/`:
 
 - `tests/map_parser_tests.rs` — os 5 casos mínimos da gramática `.txt`
-  (exemplo 06:00–08:00 do manual do Playlist Digital 5, comentários e
+  (exemplo 06:00–08:00, comentários e
   linhas vazias, `6:00`, código `ZZ`, ida e volta) + blocos da grade.
 - `tests/track_tests.rs` — SHA-256/MD5 de bytes conhecidos e `hash_file`.
 
