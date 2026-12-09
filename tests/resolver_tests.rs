@@ -188,3 +188,169 @@ fn fs_file_store_pasta_inexistente_devolve_vazio() {
         .is_empty());
     assert!(!store.existe(Path::new("/pasta-que-nao-existe-12345/x.wav")));
 }
+
+/// AU-M8: o código `55` não casa com `00551 …` nem com `550 …` —
+/// sem delimitador a seguir ao código, o spot errado ia ao ar.
+#[test]
+fn codigo_55_nao_casa_com_00551_nem_550() {
+    let (pastas, mut ficheiros, registro) = radio_teste();
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Comerciais"),
+        vec![
+            "00551 - Cliente Z.mp3".into(),
+            "550 - Outro.mp3".into(),
+            "0055 - Cliente X.mp3".into(),
+        ],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 55\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Audio(PathBuf::from(
+            "/radio/Comerciais/0055 - Cliente X.mp3"
+        )))
+    );
+
+    // Só com os dois ficheiros "parecidos", o 55 não resolve para nada.
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Comerciais"),
+        vec!["00551 - Cliente Z.mp3".into(), "550 - Outro.mp3".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        None,
+        "55 não pode casar com 00551 nem com 550"
+    );
+}
+
+/// AU-B9: `MUS:` resolve com zeros à esquerda como os comerciais
+/// (`MUS:234` → `0234 - …`, como o comercial `55` → `0055 - …`).
+#[test]
+fn mus_resolve_com_zeros_a_esquerda() {
+    let (pastas, mut ficheiros, registro) = radio_teste();
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Musicas"),
+        vec!["0234 - Musica.mp3".into(), "12345 - Outra.mp3".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 MUS:234\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Audio(PathBuf::from(
+            "/radio/Musicas/0234 - Musica.mp3"
+        )))
+    );
+    // E 1234 não casa com 12345 (delimitador a seguir ao código).
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Musicas"),
+        vec!["12345 - Outra.mp3".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 MUS:1234\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        None
+    );
+}
+
+/// AU-B9: `TEXTO:` só aceita `.txt`/`.rtf` — um `.mp3` na pasta de
+/// textos não é texto ao vivo.
+#[test]
+fn texto_so_aceita_txt_e_rtf() {
+    let (pastas, mut ficheiros, registro) = radio_teste();
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Textos"),
+        vec!["02.mp3".into(), "02.txt".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 TEXTO:02\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Texto(PathBuf::from("/radio/Textos/02.txt")))
+    );
+    // Só com o .mp3, não há texto.
+    ficheiros.pastas.insert(PathBuf::from("/radio/Textos"), vec!["02.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        None
+    );
+    // O .rtf vale como texto.
+    ficheiros.pastas.insert(PathBuf::from("/radio/Textos"), vec!["02.rtf".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Texto(PathBuf::from("/radio/Textos/02.rtf")))
+    );
+}
+
+/// AU-B5: se o acervo usa `Musicas_FM`, o mapa encontra as músicas —
+/// a pasta alternativa é tentada quando a registada não tem o ficheiro.
+#[test]
+fn musicas_fm_e_alternativa_de_musicas() {
+    let (pastas, mut ficheiros, registro) = radio_teste();
+    ficheiros.pastas.insert(PathBuf::from("/radio/Musicas"), vec![]);
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Musicas_FM"),
+        vec!["0234 - Musica FM.mp3".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 MUS:234\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Audio(PathBuf::from(
+            "/radio/Musicas_FM/0234 - Musica FM.mp3"
+        )))
+    );
+}
+
+/// AU-A9: os caminhos do `pastas.json` valem no resolvedor; os tipos
+/// que o ficheiro não traz ficam com o nome fixo (fallback).
+#[test]
+fn pastas_json_muda_os_caminhos_com_fallback_para_nomes_fixos() {
+    let json = r#"[
+        {"codigo": "COM", "nome": "Comerciais", "caminho": "/radio/Acervo/Spots", "tipo": "comercial"},
+        {"codigo": "MUS_FM", "nome": "Músicas FM", "caminho": "Musicas_FM", "tipo": "musica"}
+    ]"#;
+    let pastas = Pastas::de_json("/radio", json).expect("pastas.json válido");
+    assert_eq!(pastas.comerciais, PathBuf::from("/radio/Acervo/Spots"));
+    assert_eq!(pastas.musicas, PathBuf::from("/radio/Musicas_FM"));
+    // Tipo em falta no ficheiro → nome fixo.
+    assert_eq!(pastas.vinhetas, PathBuf::from("/radio/Vinhetas"));
+    assert_eq!(pastas.textos, PathBuf::from("/radio/Textos"));
+
+    // O resolvedor usa mesmo o caminho do pastas.json.
+    let (_, _, registro) = radio_teste();
+    let mut ficheiros = FicheirosFalsos {
+        pastas: HashMap::new(),
+    };
+    ficheiros.pastas.insert(
+        PathBuf::from("/radio/Acervo/Spots"),
+        vec!["0055 - Cliente X.mp3".into()],
+    );
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, _) = parse_map_com_registro("06:00 55\n", &registro);
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
+        Some(Resolucao::Audio(PathBuf::from(
+            "/radio/Acervo/Spots/0055 - Cliente X.mp3"
+        )))
+    );
+}
+
+/// Grade sequencial: a próxima música avança por ordem alfabética,
+/// em ciclo — não repete sempre o primeiro ficheiro.
+#[test]
+fn sequencial_avanca_por_ordem_alfabetica_em_ciclo() {
+    let (pastas, ficheiros, registro) = radio_teste();
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    // A pasta Musicas de teste só tem um ficheiro; usar Vinhetas (2).
+    let pasta = PathBuf::from("/radio/Vinhetas");
+    let a = r.proxima_musica_sequencial(&pasta);
+    let b = r.proxima_musica_sequencial(&pasta);
+    let c = r.proxima_musica_sequencial(&pasta);
+    assert_eq!(a, Some(PathBuf::from("/radio/Vinhetas/vh-a.wav")));
+    assert_eq!(b, Some(PathBuf::from("/radio/Vinhetas/vh-b.wav")));
+    assert_eq!(c, Some(PathBuf::from("/radio/Vinhetas/vh-a.wav")));
+}

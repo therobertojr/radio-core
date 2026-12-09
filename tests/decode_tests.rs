@@ -42,8 +42,11 @@ fn decode_ficheiro_inexistente_da_erro() {
     assert!(matches!(erro, DecodeError::NaoEncontrado(_)));
 }
 
+/// D3: um `.opus` (áudio do WhatsApp) é decodificado com o `ffmpeg`
+/// embutido quando ele existe; sem `ffmpeg` em lado nenhum, continua
+/// a pedir o fallback externo (não falha como corrompido).
 #[test]
-fn opus_pede_fallback_externo() {
+fn opus_decodificado_com_ffmpeg_quando_disponivel() {
     // Gerar um .opus de 1 s com o ffmpeg (só para o teste).
     let dir = std::env::temp_dir().join("radio_core_teste_opus");
     let _ = std::fs::remove_dir_all(&dir);
@@ -66,11 +69,19 @@ fn opus_pede_fallback_externo() {
         .expect("correr o ffmpeg");
     assert!(estado.success(), "o ffmpeg tem de gerar o .opus de teste");
     assert!(precisa_fallback_externo(&opus));
-    let erro = decode_file(&opus).unwrap_err();
-    assert!(
-        matches!(erro, DecodeError::PrecisaFallbackExterno { .. }),
-        "o .opus tem de pedir o fallback externo, não falhar como corrompido: {erro:?}"
-    );
+    if radio_core::ffmpeg::ffmpeg_disponivel() {
+        let audio = decode_file(&opus).expect("o .opus tem de descodificar com o ffmpeg");
+        assert_eq!(audio.sample_rate, 44100);
+        assert_eq!(audio.channels, 2);
+        assert!((audio.duracao_ms() as i64 - 1000).abs() <= 100);
+        assert!(!audio.e_silencio(), "o tom tem de soar");
+    } else {
+        let erro = decode_file(&opus).unwrap_err();
+        assert!(
+            matches!(erro, DecodeError::PrecisaFallbackExterno { .. }),
+            "sem ffmpeg, o .opus tem de pedir o fallback externo, não falhar como corrompido: {erro:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
