@@ -6,6 +6,8 @@
 use radio_core::{decode_file, precisa_fallback_externo, DecodeError};
 use std::path::PathBuf;
 
+mod common;
+
 fn caminho_fixture(nome: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/audio")
@@ -93,7 +95,6 @@ fn opus_decodificado_com_ffmpeg_quando_disponivel() {
 /// real). A variável `RADIO_FFMPEG` é reposta no fim do teste.
 #[test]
 fn decode_file_opus_usa_ffmpeg_do_core_com_nostdin() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join("radio_core_teste_opus_c9");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("criar pasta de teste");
@@ -124,14 +125,7 @@ fn decode_file_opus_usa_ffmpeg_do_core_com_nostdin() {
         return;
     }
     // Falso que regista os argumentos e executa o ffmpeg verdadeiro.
-    let falso = dir.join("ffmpeg-falso");
-    std::fs::write(
-        &falso,
-        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nexec ffmpeg \"$@\"\n",
-    )
-    .expect("escrever ffmpeg falso");
-    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
-        .expect("dar execução ao ffmpeg falso");
+    let falso = common::ffmpeg_falso_passthrough(&dir);
     // Repor RADIO_FFMPEG no fim, mesmo com panic.
     struct ReporVar {
         anterior: Option<std::ffi::OsString>,

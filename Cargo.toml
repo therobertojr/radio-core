@@ -1,6 +1,6 @@
 [package]
 name = "radio-core"
-version = "0.2.0-beta.1"
+version = "0.2.0"
 edition = "2021"
 description = "Núcleo puro em Rust da automação de rádio (Play It! / Make It! / Record It!): parser do mapa .txt, fila de execução, grade musical, log de execução, hashes de ficheiros e validação ECAD. Sem Tauri, sem API de sistema operativo."
 license = "MIT"

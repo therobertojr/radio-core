@@ -5,6 +5,8 @@
 use radio_core::ffmpeg::{descobrir_ffmpeg_em, nome_binario_ffmpeg};
 use std::path::PathBuf;
 
+mod common;
+
 fn pasta_vazia(nome: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("radio_core_teste_ffmpeg_{nome}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -106,16 +108,8 @@ fn descoberta_devolve_none_sem_ffmpeg_em_lado_nenhum() {
 #[test]
 fn decodificar_com_ffmpeg_usa_nostdin() {
     use radio_core::ffmpeg::decodificar_com_ffmpeg;
-    use std::os::unix::fs::PermissionsExt;
     let dir = pasta_vazia("decode-nostdin");
-    let falso = dir.join("ffmpeg-falso");
-    std::fs::write(
-        &falso,
-        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nprintf '\\000\\000\\000\\000\\000\\000\\000\\000'\n",
-    )
-    .expect("escrever ffmpeg falso");
-    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
-        .expect("dar execução ao ffmpeg falso");
+    let falso = common::ffmpeg_falso_pcm(&dir);
     let opus = dir.join("audio.opus");
     std::fs::write(&opus, b"opus falso").expect("escrever opus falso");
     let audio = decodificar_com_ffmpeg(&falso, &opus).expect("o ffmpeg falso tem de devolver PCM");
@@ -140,16 +134,8 @@ fn decodificar_com_ffmpeg_usa_nostdin() {
 #[test]
 fn ffmpeg_disponivel_com_usa_nostdin() {
     use radio_core::ffmpeg::ffmpeg_disponivel_com;
-    use std::os::unix::fs::PermissionsExt;
     let dir = pasta_vazia("version-nostdin");
-    let falso = dir.join("ffmpeg-falso");
-    std::fs::write(
-        &falso,
-        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nexit 0\n",
-    )
-    .expect("escrever ffmpeg falso");
-    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
-        .expect("dar execução ao ffmpeg falso");
+    let falso = common::ffmpeg_falso_ok(&dir);
     assert!(ffmpeg_disponivel_com(&falso), "o falso responde a -version");
     let argv = std::fs::read_to_string(dir.join("argv.log")).expect("ler argv.log");
     assert!(
