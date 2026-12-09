@@ -136,7 +136,8 @@ pub fn descobrir_ffmpeg_em(
             return Some(candidato);
         }
         // 5. Sidecar Tauri genérico (`ffmpeg-<triplo>[.exe]`).
-        let candidato = dir.join(format!("ffmpeg-{}", triplo_alvo()));
+        let sufixo = if cfg!(windows) { ".exe" } else { "" };
+        let candidato = dir.join(format!("ffmpeg-{}{}", triplo_alvo(), sufixo));
         if candidato.is_file() {
             return Some(candidato);
         }
