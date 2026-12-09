@@ -486,20 +486,30 @@ impl RegistroFicheiros {
     }
 
     /// Próximo código numérico livre (para comerciais sem código
-    /// atribuído): maior código só numérico + 1, ou 1 se não houver
-    /// nenhum. Devolve-o sem zeros à esquerda (`"56"`).
+    /// atribuído): o primeiro número livre da faixa 0001–9999
+    /// (por exemplo, se só o 55 estiver ocupado, o próximo é 1;
+    /// se 1–55 estiverem ocupados, é 56). Devolve-o sem zeros à
+    /// esquerda (`"56"`). Se a faixa estiver esgotada, devolve o
+    /// maior código + 1.
     pub fn proximo_codigo_numerico(&self) -> String {
+        let mut usados = std::collections::HashSet::new();
         let mut max: u64 = 0;
         for f in &self.ficheiros {
             if let Some(c) = &f.codigo {
                 let chave = chave_codigo(c);
                 if chave.chars().all(|x| x.is_ascii_digit()) {
                     if let Ok(n) = chave.parse::<u64>() {
+                        usados.insert(n);
                         if n > max {
                             max = n;
                         }
                     }
                 }
+            }
+        }
+        for n in 1..=9999u64 {
+            if !usados.contains(&n) {
+                return n.to_string();
             }
         }
         (max + 1).to_string()
