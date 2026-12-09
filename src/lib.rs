@@ -71,9 +71,8 @@ pub use engine::{
 };
 pub use map_parser::{
     format_grade, format_map, map_to_json, parse_grade, parse_grade_blocks,
-    parse_grade_com_registro, parse_map, parse_map_com_registro, ComentarioMapa, Grade,
-    GradeBlock, GradeMeta, GradeRule, MapEntry, MapFile, MapItem, MapItemKind, ModoBloco,
-    ParseError,
+    parse_grade_com_registro, parse_map, parse_map_com_registro, ComentarioMapa, Grade, GradeBlock,
+    GradeMeta, GradeRule, MapEntry, MapFile, MapItem, MapItemKind, ModoBloco, ParseError,
 };
 pub use play_log::{PlayLog, PlayLogEntry};
 pub use queue::{PlayQueue, QueueItem, QueueItemKind, QueueOrigin};
@@ -86,7 +85,9 @@ pub use relatorio::{
     relatorio_auditoria, relatorio_auditoria_csv, relatorio_ecad_csv, relatorio_musicas,
     relatorio_spots, LinhaAuditoria, LinhaMusica, LinhaSpot,
 };
-pub use resolver::{casa_com_prefixo, e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver};
+pub use resolver::{
+    casa_com_prefixo, e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver,
+};
 pub use ring::RingBuffer;
 pub use schedule::{Block, BlockMode, Schedule};
 pub use track::{compute_md5, compute_sha256, hash_file, CuePoints, Track};

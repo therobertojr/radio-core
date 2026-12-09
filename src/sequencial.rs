@@ -32,8 +32,7 @@ pub fn carregar(base: &Path) -> HashMap<PathBuf, usize> {
         Ok(m) => m,
         Err(_) => return HashMap::new(),
     };
-    mapa
-        .into_iter()
+    mapa.into_iter()
         .map(|(pasta, contador)| (PathBuf::from(pasta), contador))
         .collect()
 }
@@ -48,12 +47,8 @@ pub fn guardar(base: &Path, contadores: &HashMap<PathBuf, usize>) -> Result<(), 
     let json = serde_json::to_string_pretty(&mapa)
         .map_err(|e| format!("Não foi possível serializar os contadores sequenciais: {e}"))?;
     let caminho = base.join(NOME_FICHEIRO_SEQUENCIAL);
-    std::fs::write(&caminho, json).map_err(|e| {
-        format!(
-            "Não foi possível escrever {}: {e}",
-            caminho.display()
-        )
-    })
+    std::fs::write(&caminho, json)
+        .map_err(|e| format!("Não foi possível escrever {}: {e}", caminho.display()))
 }
 
 #[cfg(test)]

@@ -103,8 +103,7 @@ pub fn relatorio_musicas(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaMusica> 
             // AU-M27: a duração executada vem do log (o que foi mesmo
             // ao ar, incluindo cortes); a do cadastro só vale quando o
             // log não tem fim registado.
-            let duracao_ms =
-                duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
+            let duracao_ms = duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
             let divergencia = match (faixa, &e.sha256_snapshot) {
                 (Some(t), Some(sha_log)) => match &t.sha256 {
                     Some(sha_cad) if sha_cad != sha_log => {
@@ -148,8 +147,7 @@ pub fn relatorio_spots(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaSpot> {
                     .iter()
                     .find(|t| t.code.as_deref() == Some(c.as_str()))
             });
-            let duracao_ms =
-                duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
+            let duracao_ms = duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
             let divergencia = match (faixa, &e.sha256_snapshot) {
                 (Some(t), Some(sha_log)) => match &t.sha256 {
                     Some(sha_cad) if sha_cad != sha_log => {

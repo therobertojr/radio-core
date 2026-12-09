@@ -276,7 +276,14 @@ pub fn parse_map_com_registro(
         });
     }
 
-    (MapFile { entries, comentarios, modos }, errors)
+    (
+        MapFile {
+            entries,
+            comentarios,
+            modos,
+        },
+        errors,
+    )
 }
 
 /// Serializa um [`MapFile`] para JSON (o formato que o Make It! exporta
@@ -673,7 +680,10 @@ pub fn format_grade(grade: &Grade) -> String {
             texto.push_str(&format!(" | META={metas}"));
         }
         if bloco.modo != BlockMode::Normal {
-            texto.push_str(&format!(" | MODO={}", bloco.modo.as_str().to_ascii_uppercase()));
+            texto.push_str(&format!(
+                " | MODO={}",
+                bloco.modo.as_str().to_ascii_uppercase()
+            ));
         }
         linhas.push((bloco.line, texto));
     }
@@ -917,8 +927,7 @@ fn parse_item_token(token: &str, registro: &RegistroCodigos) -> Option<MapItemKi
 /// ainda não é suportado e é erro de validação (NF-DOC-4).
 fn eh_refrao_nao_suportado(token: &str) -> bool {
     let upper = token.to_ascii_uppercase();
-    upper.starts_with("MUS:")
-        && upper["MUS:".len()..].trim_end().ends_with("-R")
+    upper.starts_with("MUS:") && upper["MUS:".len()..].trim_end().ends_with("-R")
 }
 
 /// Mensagem de validação do refrão não suportado (NF-DOC-4).
@@ -931,7 +940,8 @@ fn mensagem_refrao_nao_suportado(token: &str) -> String {
 
 /// Se `token` começar por `prefix` (sem sensibilidade a maiúsculas),
 /// devolve o código a seguir ao prefixo; `None` se o código estiver vazio.
-fn strip_prefix_code(token: &str, upper: &str, prefix: &str) -> Option<String> {    if !upper.starts_with(prefix) {
+fn strip_prefix_code(token: &str, upper: &str, prefix: &str) -> Option<String> {
+    if !upper.starts_with(prefix) {
         return None;
     }
     let code = token[prefix.len()..].trim();

@@ -184,9 +184,7 @@ pub fn decodificar_com_ffmpeg(ffmpeg: &Path, caminho: &Path) -> Result<DecodedAu
         .arg("44100")
         .arg("-")
         .output()
-        .map_err(|e| {
-            DecodeError::Corrompido(format!("não foi possível correr o ffmpeg: {e}"))
-        })?;
+        .map_err(|e| DecodeError::Corrompido(format!("não foi possível correr o ffmpeg: {e}")))?;
     if !saida.status.success() {
         return Err(DecodeError::Corrompido(format!(
             "ffmpeg falhou em {}: {}",

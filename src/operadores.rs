@@ -107,7 +107,11 @@ pub enum NivelOperador {
 impl NivelOperador {
     /// Os três níveis, pela ordem da tabela §2.
     pub fn todos() -> [NivelOperador; 3] {
-        [NivelOperador::Admin, NivelOperador::Operador, NivelOperador::Visitante]
+        [
+            NivelOperador::Admin,
+            NivelOperador::Operador,
+            NivelOperador::Visitante,
+        ]
     }
 
     /// Texto guardado na coluna `nivel` do banco.
@@ -172,7 +176,10 @@ pub struct Sessao {
 impl Sessao {
     /// Nova sessão, com o início em "agora".
     pub fn nova(operador: Operador) -> Sessao {
-        Sessao { operador, inicio: agora_epoch() }
+        Sessao {
+            operador,
+            inicio: agora_epoch(),
+        }
     }
 }
 
@@ -389,9 +396,8 @@ impl BancoOperadores {
     pub fn abrir(caminho: &Path) -> Result<BancoOperadores, String> {
         if let Some(pasta) = caminho.parent() {
             if !pasta.as_os_str().is_empty() {
-                std::fs::create_dir_all(pasta).map_err(|e| {
-                    format!("Não foi possível criar {}: {e}", pasta.display())
-                })?;
+                std::fs::create_dir_all(pasta)
+                    .map_err(|e| format!("Não foi possível criar {}: {e}", pasta.display()))?;
             }
         }
         let conn = Connection::open(caminho)
@@ -460,9 +466,9 @@ impl BancoOperadores {
              VALUES (?1, ?2, ?3, 1, 0)",
             params![nome, nivel.como_texto(), hash],
         ) {
-            Ok(_) => self.buscar(&nome)?.ok_or_else(|| {
-                "O operador foi criado mas não foi encontrado".to_string()
-            }),
+            Ok(_) => self
+                .buscar(&nome)?
+                .ok_or_else(|| "O operador foi criado mas não foi encontrado".to_string()),
             Err(rusqlite::Error::SqliteFailure(err, _))
                 if err.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
@@ -532,9 +538,7 @@ impl BancoOperadores {
         nova_senha: &str,
     ) -> Result<(), String> {
         if sessao_admin.operador.nivel != NivelOperador::Admin {
-            return Err(
-                "Só um administrador pode repor a senha de um operador".to_string(),
-            );
+            return Err("Só um administrador pode repor a senha de um operador".to_string());
         }
         let operador = self
             .buscar(nome)?
@@ -602,9 +606,7 @@ impl BancoOperadores {
                 )
                 .map_err(|e| format!("Não foi possível contar os administradores: {e}"))?;
             if admins_ativos <= 1 {
-                return Err(
-                    "Não é possível desativar o último administrador ativo".to_string(),
-                );
+                return Err("Não é possível desativar o último administrador ativo".to_string());
             }
         }
         self.conn

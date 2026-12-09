@@ -133,8 +133,8 @@ impl Pastas {
     pub fn de_json(base: impl Into<PathBuf>, json: &str) -> Result<Self, String> {
         let base: PathBuf = base.into();
         let mut pastas = Self::nova(base.clone());
-        let valor: serde_json::Value = serde_json::from_str(json)
-            .map_err(|e| format!("pastas.json inválido: {e}"))?;
+        let valor: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("pastas.json inválido: {e}"))?;
         let lista = valor
             .as_array()
             .ok_or_else(|| "pastas.json inválido: esperado uma lista de pastas.".to_string())?;
@@ -513,7 +513,11 @@ impl<'a> Resolver<'a> {
     /// Como [`Resolver::primeiro_audio`], mas o prefixo tem de ser
     /// seguido de um delimitador (AU-M8) — é o que os códigos
     /// (`55`, `MUS:1234`, `TRILHA:01`) usam.
-    fn primeiro_audio_delimitado(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
+    fn primeiro_audio_delimitado(
+        &mut self,
+        pasta: &Path,
+        prefixo: Option<&str>,
+    ) -> Option<PathBuf> {
         let nomes = self.audios_na_pasta_delimitado(pasta, prefixo);
         self.filtrar_validos(pasta, nomes)
             .into_iter()

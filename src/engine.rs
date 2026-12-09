@@ -39,7 +39,9 @@ use crate::agendador::{minutos_agenda, minutos_dia_de_iso};
 use crate::audio::Clock;
 use crate::codigos::RegistroCodigos;
 use crate::decode::{decode_file, DecodeError, DecodedAudio};
-use crate::map_parser::{parse_map_com_registro, GradeBlock, GradeRule, MapEntry, MapItem, MapItemKind, ParseError};
+use crate::map_parser::{
+    parse_map_com_registro, GradeBlock, GradeRule, MapEntry, MapItem, MapItemKind, ParseError,
+};
 use crate::play_log::{PlayLog, PlayLogEntry};
 use crate::queue::{QueueItem, QueueItemKind, QueueOrigin};
 use crate::resolver::{Resolucao, Resolver};
@@ -533,10 +535,7 @@ impl PlayoutEngine {
         let Some(agora) = self.minutos_agenda_atuais() else {
             return self.fila.len();
         };
-        self.fila
-            .iter()
-            .filter(|i| item_devido(i, agora))
-            .count()
+        self.fila.iter().filter(|i| item_devido(i, agora)).count()
     }
 
     /// Até que minuto de agenda o bloco `bloco_id` está coberto por
@@ -551,10 +550,7 @@ impl PlayoutEngine {
             .filter(|i| i.queue_item.block_id.as_deref() == Some(bloco_id))
             .filter_map(|i| {
                 let inicio = i.inicio_previsto_min?;
-                let duracao_min = i
-                    .duracao_ms
-                    .map(|d| d.div_ceil(60_000) as u32)
-                    .unwrap_or(1);
+                let duracao_min = i.duracao_ms.map(|d| d.div_ceil(60_000) as u32).unwrap_or(1);
                 Some(inicio + duracao_min)
             })
             .max()
@@ -687,9 +683,7 @@ impl PlayoutEngine {
                 .get(11..16)
                 .unwrap_or("--:--")
                 .to_string();
-            let aviso = format!(
-                "Mapa carregado às {hora} — {saltados} itens anteriores saltados"
-            );
+            let aviso = format!("Mapa carregado às {hora} — {saltados} itens anteriores saltados");
             self.registar_aviso(&aviso);
             Some(aviso)
         } else {
@@ -854,7 +848,8 @@ impl PlayoutEngine {
                     .and_then(|a| a.bloco_em(quando))
                     .map(|b| b.id.clone())
             });
-            adicionados += self.enfileirar_entrada_fixa(&entrada, quando, bloco.as_deref(), resolver);
+            adicionados +=
+                self.enfileirar_entrada_fixa(&entrada, quando, bloco.as_deref(), resolver);
         }
         adicionados
     }
@@ -966,7 +961,11 @@ impl PlayoutEngine {
             return 0;
         };
         let (_, fim) = minutos_agenda_do_bloco(&bloco);
-        let bloco_id = format!("grade-{:02}:{:02}", bloco.start_hour(), bloco.start_minute());
+        let bloco_id = format!(
+            "grade-{:02}:{:02}",
+            bloco.start_hour(),
+            bloco.start_minute()
+        );
         let coberto = self.cobertura_bloco(&bloco_id);
         self.grade_ultimo_min_coberto = coberto;
         let comeco = agora.max(coberto);
@@ -1203,7 +1202,11 @@ impl PlayoutEngine {
             return 0;
         }
         let pasta = resolver.caminho_pasta(&bloco.folder);
-        let bloco_id = format!("grade-{:02}:{:02}", bloco.start_hour(), bloco.start_minute());
+        let bloco_id = format!(
+            "grade-{:02}:{:02}",
+            bloco.start_hour(),
+            bloco.start_minute()
+        );
         let mut adicionados = 0usize;
         let mut tentativas = 0usize;
         let mut minuto = comeco;
@@ -1329,7 +1332,9 @@ impl PlayoutEngine {
         let Some(agora) = self.minutos_agenda_atuais() else {
             return false;
         };
-        self.fila.iter().any(|i| i.hora_fixa && item_devido(i, agora))
+        self.fila
+            .iter()
+            .any(|i| i.hora_fixa && item_devido(i, agora))
     }
 
     /// NF-C1/N3 — corta a emergência de enchimento quando um item com
@@ -1863,9 +1868,7 @@ impl PlayoutEngine {
         };
         let bloco_atual = self.agenda.as_ref().and_then(|agenda| {
             let agora = self.minutos_agenda_atuais()?;
-            agenda
-                .bloco_em(agora.max(0) as u32)
-                .map(|b| b.id.clone())
+            agenda.bloco_em(agora.max(0) as u32).map(|b| b.id.clone())
         });
         EstadoMotor {
             tocando: self.tocando,

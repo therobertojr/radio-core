@@ -350,8 +350,8 @@ impl RegistroCodigos {
     /// já não deita abaixo o registro inteiro, mas o operador tem de
     /// saber que uma entrada foi ignorada.
     pub fn carregar_de_json_com_avisos(json: &str) -> Result<(Self, Vec<String>), String> {
-        let valor: serde_json::Value = serde_json::from_str(json)
-            .map_err(|e| format!("codigos.json inválido: {e}"))?;
+        let valor: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("codigos.json inválido: {e}"))?;
         let objeto = valor
             .as_object()
             .ok_or_else(|| "codigos.json inválido: esperado um objeto JSON.".to_string())?;
