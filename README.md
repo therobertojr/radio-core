@@ -47,11 +47,11 @@ Por caminho (dentro do mesmo workspace):
 radio_core = { path = "../radio-core" }
 ```
 
-Por git (quando o repositório remoto existir):
+Por git (o repositório remoto existe e é público):
 
 ```toml
 [dependencies]
-radio_core = { git = "https://github.com/<organizacao>/radio-core", branch = "main" }
+radio_core = { git = "https://github.com/therobertojr/radio-core", branch = "main" }
 ```
 
 ## Módulos
@@ -82,10 +82,12 @@ Gramática completa em [docs/FORMATO-TXT.md](docs/FORMATO-TXT.md).
 - Linhas vazias e `# comentário` são ignoradas; aceita `HH:MM` e `H:MM`.
 - Um horário pode repetir-se; a ordem das linhas é a ordem de execução.
 - Códigos reservados: `VH` (vinheta), `VHC` (vinheta de hora certa), `HC`
-  (hora certa), `TEMP` (temperatura); códigos numéricos são comerciais
+  (hora certa); `TEMP` foi descontinuado em 08/12/2026 (continua
+  reservado, mas já não resolve — mapas com `TEMP` dão um aviso de
+  validação). Códigos numéricos são comerciais
   (a pasta registada resolve código → ficheiro).
-- `MUS:<codigo>` é **[proposta]**; `TRILHA:<codigo>` e `TEXTO:<codigo>`
-  resolvem para as pastas `Trilhas/` e `Textos/`.
+- `MUS:<codigo>`, `TRILHA:<codigo>` e `TEXTO:<codigo>`
+  resolvem para as pastas `Musicas/`, `Trilhas/` e `Textos/`.
 - Código desconhecido (ex.: `ZZ`) → erro de validação não-fatal com o nº da
   linha; o resto do mapa continua a ser lido.
 
