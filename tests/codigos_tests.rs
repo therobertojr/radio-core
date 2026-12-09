@@ -194,3 +194,35 @@ fn json_com_sintaxe_partida_continua_a_falhar() {
     assert!(RegistroCodigos::carregar_de_json("{ isto não é json").is_err());
     assert!(RegistroCodigos::carregar_de_json(r#"{"personalizados": "não é uma lista"}"#).is_err());
 }
+
+/// P0-8 (opção A): um código reservado pode ser código de pasta
+/// quando corresponde à categoria — HC na Hora Certa, VH/VHC nas
+/// vinhetas. TEMP continua proibido em todo o lado, e um reservado
+/// noutra categoria continua proibido. `validar_codigo` (códigos
+/// personalizados) continua a rejeitar todos os reservados: a
+/// excepção é só para o código da pasta.
+#[test]
+fn reservado_permitido_como_codigo_de_pasta_quando_casa_com_a_categoria() {
+    use radio_core::codigos::codigo_reservado_permitido_para_categoria as permitido;
+    // Os casos que a beta distribui: as pastas padrão usam-nos.
+    assert!(permitido("HC", "hora_certa"));
+    assert!(permitido("VH", "vinheta"));
+    assert!(permitido("VHC", "vinheta"));
+    // Minúsculas e espaços: a regra normaliza como o resto.
+    assert!(permitido("hc", "hora_certa"));
+    assert!(permitido(" HC ", "hora_certa"));
+    // Reservado na categoria errada: proibido.
+    assert!(!permitido("HC", "vinheta"));
+    assert!(!permitido("HC", "musica"));
+    assert!(!permitido("VH", "hora_certa"));
+    assert!(!permitido("VHC", "musica"));
+    // TEMP nunca: a temperatura foi descontinuada.
+    assert!(!permitido("TEMP", "hora_certa"));
+    assert!(!permitido("TEMP", "vinheta"));
+    assert!(!permitido("TEMP", "musica"));
+    // Código não reservado: esta função não decide nada.
+    assert!(!permitido("VHTV", "vinheta"));
+    assert!(!permitido("COM", "comercial"));
+    // E o código personalizado continua a não poder ser HC.
+    assert!(validar_codigo("HC").is_err());
+}

@@ -146,3 +146,194 @@ fn itens_fixos_ordenam_se_por_minuto_de_agenda() {
     let horas: Vec<u32> = ordenados.iter().map(|(m, _)| *m).collect();
     assert_eq!(horas, vec![6 * 60 + 5, 23 * 60 + 30, 25 * 60]);
 }
+
+// ─── P0-10 (G3): bloqueios de repetição — a validação AVISA ─────────
+
+use radio_core::schedule::{
+    validar_bloco_pode_quebrar, validar_bloqueios, validar_grade_dia, BlocoParaValidacao,
+    BloqueiosRepeticao, CorAviso, ItemGradeValidacao,
+};
+
+fn item(titulo: &str, artista: Option<&str>, minuto: u32) -> ItemGradeValidacao {
+    ItemGradeValidacao {
+        titulo: titulo.to_string(),
+        artista: artista.map(str::to_string),
+        minuto_agenda: minuto,
+        codigo: None,
+        tem_ficheiro: true,
+    }
+}
+
+fn item_com_codigo(
+    titulo: &str,
+    minuto: u32,
+    codigo: &str,
+    tem_ficheiro: bool,
+) -> ItemGradeValidacao {
+    ItemGradeValidacao {
+        titulo: titulo.to_string(),
+        artista: None,
+        minuto_agenda: minuto,
+        codigo: Some(codigo.to_string()),
+        tem_ficheiro,
+    }
+}
+
+#[test]
+fn bloqueios_por_omissao_sao_120_e_60_min() {
+    // Os valores por omissão vêm das regras da grade: sem_repetir_2h
+    // (120 min, mesma música) e sem_repetir_artista_1h (60 min).
+    let b = BloqueiosRepeticao::default();
+    assert_eq!(b.mesma_musica_min, 120);
+    assert_eq!(b.mesmo_artista_min, 60);
+    // JSON sem campos também dá os valores por omissão.
+    let vazio: BloqueiosRepeticao = serde_json::from_str("{}").expect("JSON vazio válido");
+    assert_eq!(vazio, b);
+}
+
+#[test]
+fn mesma_musica_dentro_de_2h_e_vermelho() {
+    let b = BloqueiosRepeticao::default();
+    let itens = vec![
+        item("Canção A", Some("Cantora X"), 6 * 60),
+        item("Canção A", Some("Cantora X"), 7 * 60 + 30),
+    ];
+    let avisos = validar_bloqueios(&itens, &b);
+    assert_eq!(avisos.len(), 1);
+    assert_eq!(avisos[0].cor, CorAviso::Vermelho);
+    assert_eq!(avisos[0].minuto_agenda, 7 * 60 + 30);
+    assert!(
+        avisos[0].mensagem.contains("bloqueio padrão"),
+        "{}",
+        avisos[0].mensagem
+    );
+    // A ordem de entrada não importa: a validação ordena por hora.
+    let invertidos = vec![
+        item("Canção A", Some("Cantora X"), 7 * 60 + 30),
+        item("Canção A", Some("Cantora X"), 6 * 60),
+    ];
+    assert_eq!(validar_bloqueios(&invertidos, &b), avisos);
+}
+
+#[test]
+fn mesma_musica_a_2h_ou_mais_nao_e_aviso() {
+    let b = BloqueiosRepeticao::default();
+    // Exactamente 120 min depois: fora do bloqueio (é "menos de").
+    let itens = vec![
+        item("Canção A", None, 6 * 60),
+        item("Canção A", None, 8 * 60),
+    ];
+    assert!(validar_bloqueios(&itens, &b).is_empty());
+    // 121 min: também fora.
+    let itens = vec![
+        item("Canção A", None, 6 * 60),
+        item("Canção A", None, 8 * 60 + 1),
+    ];
+    assert!(validar_bloqueios(&itens, &b).is_empty());
+}
+
+#[test]
+fn mesmo_artista_dentro_de_1h_e_amarelo() {
+    let b = BloqueiosRepeticao::default();
+    let itens = vec![
+        item("Canção A", Some("Cantora X"), 6 * 60),
+        item("Canção B", Some("cantora x"), 6 * 60 + 40),
+    ];
+    let avisos = validar_bloqueios(&itens, &b);
+    assert_eq!(avisos.len(), 1);
+    assert_eq!(avisos[0].cor, CorAviso::Amarelo);
+    assert!(
+        avisos[0].mensagem.contains("bloqueio específico"),
+        "{}",
+        avisos[0].mensagem
+    );
+}
+
+#[test]
+fn mesmo_artista_a_1h_ou_mais_nao_e_aviso_e_sem_artista_nao_ha_amarelo() {
+    let b = BloqueiosRepeticao::default();
+    let itens = vec![
+        item("Canção A", Some("X"), 6 * 60),
+        item("Canção B", Some("X"), 7 * 60),
+    ];
+    assert!(validar_bloqueios(&itens, &b).is_empty());
+    // Sem metadados de artista, não há verificação de artista.
+    let itens = vec![
+        item("Canção A", None, 6 * 60),
+        item("Canção B", None, 6 * 60 + 10),
+    ];
+    assert!(validar_bloqueios(&itens, &b).is_empty());
+}
+
+#[test]
+fn mesma_musica_nao_duplica_o_amarelo_do_artista() {
+    let b = BloqueiosRepeticao::default();
+    let itens = vec![
+        item("Canção A", Some("Cantora X"), 6 * 60),
+        item("Canção A", Some("Cantora X"), 6 * 60 + 30),
+    ];
+    let avisos = validar_bloqueios(&itens, &b);
+    assert_eq!(avisos.len(), 1, "só o vermelho: {avisos:?}");
+    assert_eq!(avisos[0].cor, CorAviso::Vermelho);
+}
+
+#[test]
+fn codigo_sem_ficheiro_e_branco() {
+    let b = BloqueiosRepeticao::default();
+    let sem = vec![item_com_codigo("Spot 55", 6 * 60, "55", false)];
+    let avisos = validar_bloqueios(&sem, &b);
+    assert_eq!(avisos.len(), 1);
+    assert_eq!(avisos[0].cor, CorAviso::Branco);
+    // Com ficheiro, nada. Sem código, também nada (não é "código
+    // sem ficheiro" — é um sorteio).
+    let com = vec![item_com_codigo("Spot 55", 6 * 60, "55", true)];
+    assert!(validar_bloqueios(&com, &b).is_empty());
+    let sorteio = vec![ItemGradeValidacao {
+        titulo: "Música".to_string(),
+        artista: None,
+        minuto_agenda: 6 * 60,
+        codigo: None,
+        tem_ficheiro: false,
+    }];
+    assert!(validar_bloqueios(&sorteio, &b).is_empty());
+}
+
+fn bloco_manha(ficheiros: usize, exige: bool) -> BlocoParaValidacao {
+    BlocoParaValidacao {
+        nome: "Manhã".to_string(),
+        inicio_agenda: 6 * 60,
+        fim_agenda: 9 * 60,
+        ficheiros_disponiveis: ficheiros,
+        duracao_media_musica_min: 3,
+        exige_sem_repetir: exige,
+    }
+}
+
+#[test]
+fn bloco_com_poucos_ficheiros_e_azul() {
+    // 06:00–09:00 = 180 min / 3 min = ~60 posições; só 10 ficheiros.
+    let aviso = validar_bloco_pode_quebrar(&bloco_manha(10, true)).expect("azul");
+    assert_eq!(aviso.cor, CorAviso::Azul);
+    assert!(aviso.mensagem.contains("60"), "{}", aviso.mensagem);
+    // Com ficheiros que cheguem, nada.
+    assert!(validar_bloco_pode_quebrar(&bloco_manha(60, true)).is_none());
+    assert!(validar_bloco_pode_quebrar(&bloco_manha(61, true)).is_none());
+    // Sem regra de não-repetição, nada — repetir é permitido.
+    assert!(validar_bloco_pode_quebrar(&bloco_manha(10, false)).is_none());
+    // Sem ficheiros nenhuns, nada — isso é branco, não azul.
+    assert!(validar_bloco_pode_quebrar(&bloco_manha(0, true)).is_none());
+}
+
+#[test]
+fn validar_grade_dia_junta_repeticoes_e_blocos_por_hora() {
+    let b = BloqueiosRepeticao::default();
+    let itens = vec![
+        item("Canção A", Some("X"), 6 * 60),
+        item("Canção A", Some("X"), 7 * 60),
+    ];
+    let blocos = vec![bloco_manha(10, true)];
+    let avisos = validar_grade_dia(&itens, &blocos, &b);
+    assert_eq!(avisos.len(), 2);
+    assert_eq!(avisos[0].cor, CorAviso::Azul, "o azul abre o dia (06:00)");
+    assert_eq!(avisos[1].cor, CorAviso::Vermelho);
+}

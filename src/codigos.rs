@@ -31,6 +31,22 @@
 //! - Não pode colidir com os reservados `VH`, `VHC`, `HC`, `TEMP`.
 //! - Não pode ser só numérico: códigos só com dígitos são comerciais
 //!   (`55`, `23`, …) e já têm outro significado no mapa.
+//!
+//! # Excepção P0-8: códigos reservados como código de pasta
+//!
+//! A proibição acima vale para **códigos personalizados** (os que se
+//! criam em `codigos.json` e se usam no mapa). Não vale para o
+//! **código de uma pasta** em `pastas.json`: uma pasta pode — e, nas
+//! pastas padrão, deve — usar o código reservado da sua categoria
+//! (pasta de Hora Certa → `HC`; pasta de vinhetas → `VH`/`VHC`),
+//! como na tabela de pastas do manual. É a opção A do P0-8: sem ela,
+//! o Gestor recusava editar a pasta padrão de Hora Certa (código
+//! `HC`) que o próprio Play It! cria, e o Make It! aceitava o que o
+//! Gestor recusava. A regra vive em
+//! [`codigo_reservado_permitido_para_categoria`] e é espelhada nas
+//! validações do Gestor (`validarCodigo`) e do Cadastro de Pastas do
+//! Make It!. `TEMP` continua proibido em todo o lado: a temperatura
+//! foi descontinuada e nenhuma categoria actual o usa.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -146,6 +162,12 @@ impl CodigoPersonalizado {
 /// carácter fora de `A–Z0–9` (espaços, `-`, `_`, `:`, …), códigos
 /// reservados (`VH`, `VHC`, `HC`, `TEMP`) e códigos só numéricos
 /// (esses são comerciais e já têm significado no mapa).
+///
+/// Isto vale para **códigos personalizados** (`codigos.json`). O
+/// código de uma **pasta** (`pastas.json`) é outro cadastro: aí os
+/// reservados são permitidos quando correspondem à categoria da
+/// pasta — ver [`codigo_reservado_permitido_para_categoria`]
+/// (excepção P0-8).
 pub fn validar_codigo(codigo: &str) -> Result<String, String> {
     let normalizado = codigo.trim().to_ascii_uppercase();
     if normalizado.is_empty() {
@@ -172,6 +194,50 @@ pub fn validar_codigo(codigo: &str) -> Result<String, String> {
         ));
     }
     Ok(normalizado)
+}
+
+/// `true` se um código reservado pode ser o código de uma pasta
+/// daquela categoria (excepção P0-8, opção A).
+///
+/// O mapa categoria → códigos reservados permitidos (a categoria é o
+/// `tipo` do `pastas.json`, o mesmo do Gestor e do Cadastro de Pastas
+/// do Make It!):
+///
+/// | categoria (`tipo`) | códigos permitidos |
+/// |---|---|
+/// | `hora_certa` | `HC` |
+/// | `vinheta` | `VH`, `VHC` |
+///
+/// Qualquer outro reservado noutra categoria — e `TEMP` em todas,
+/// porque a temperatura foi descontinuada e nenhuma categoria actual
+/// o usa — continua proibido. Códigos não reservados devolvem sempre
+/// `false` (aqui só se decide a excepção, não a validade geral).
+///
+/// Isto é a definição canónica da regra; as validações da UI
+/// (Gestor `validarCodigo`, Cadastro de Pastas do Make It!)
+/// espelham-na — não há pacote TypeScript partilhado entre as duas
+/// apps, por isso a função vive duplicada nas duas, com um comentário
+/// a apontar para aqui. O motor não precisa dela: o token `HC` no
+/// mapa resolve-se pelo tipo (`MapItemKind::HoraCerta` → pasta de
+/// hora certa do `pastas.json`), não pelo código da pasta.
+///
+/// ```
+/// use radio_core::codigos::codigo_reservado_permitido_para_categoria;
+/// assert!(codigo_reservado_permitido_para_categoria("HC", "hora_certa"));
+/// assert!(codigo_reservado_permitido_para_categoria("VH", "vinheta"));
+/// assert!(!codigo_reservado_permitido_para_categoria("HC", "vinheta"));
+/// assert!(!codigo_reservado_permitido_para_categoria("TEMP", "hora_certa"));
+/// ```
+pub fn codigo_reservado_permitido_para_categoria(codigo: &str, categoria: &str) -> bool {
+    let codigo = codigo.trim().to_ascii_uppercase();
+    if !CODIGOS_RESERVADOS.contains(&codigo.as_str()) {
+        return false;
+    }
+    match categoria.trim().to_ascii_lowercase().as_str() {
+        "hora_certa" => codigo == "HC",
+        "vinheta" => codigo == "VH" || codigo == "VHC",
+        _ => false,
+    }
 }
 
 /// O registro de códigos que o parser e o Play It! usam.

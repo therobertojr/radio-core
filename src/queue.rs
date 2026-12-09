@@ -44,6 +44,12 @@ pub enum QueueItemKind {
     Programa,
     /// Fonte externa (stream ou entrada de áudio).
     Externo,
+    /// Pausa manual (item 2 do feedback v0.1.0): segura a
+    /// programação sem áudio até o operador a pular. Não tem
+    /// ficheiro nem duração — o motor segura o ar nela e só o
+    /// Pular retoma a programação. Só existe por inserção manual
+    /// (Spaces/fila); nunca vem do mapa `.txt`.
+    Pausa,
 }
 
 /// Origem de um item da fila — registada no log de execução para a
@@ -177,7 +183,8 @@ impl PlayQueue {
     pub fn skip_missing(&mut self, file_exists: impl Fn(&QueueItem) -> bool) -> Vec<QueueItem> {
         let mut missing = Vec::new();
         self.items.retain(|item| {
-            if file_exists(item) {
+            // A pausa manual não tem ficheiro — nunca é "em falta".
+            if item.kind == QueueItemKind::Pausa || file_exists(item) {
                 true
             } else {
                 missing.push(item.clone());
