@@ -85,8 +85,8 @@ pub use play_log::{PlayLog, PlayLogEntry};
 pub use queue::{PlayQueue, QueueItem, QueueItemKind, QueueOrigin};
 pub use recorder::{nome_ficheiro_gravacao, ConfigGravacao, Gravador, SegmentoGravacao};
 pub use registro_ficheiros::{
-    chave_codigo, validar_codigo_arquivo, FicheiroRegistado, RegistroFicheiros, TipoFicheiro,
-    FUSO_EMISSORA_MIN, NOME_FICHEIRO_REGISTO,
+    chave_codigo, mesmo_caminho, validar_codigo_arquivo, FicheiroRegistado, RegistroFicheiros,
+    TipoFicheiro, FUSO_EMISSORA_MIN, NOME_FICHEIRO_REGISTO,
 };
 pub use relatorio::{
     relatorio_auditoria, relatorio_auditoria_csv, relatorio_ecad_csv, relatorio_musicas,

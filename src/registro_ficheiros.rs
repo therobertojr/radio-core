@@ -421,6 +421,21 @@ fn versao_actual() -> u8 {
     1
 }
 
+/// Dois caminhos em texto referem-se ao mesmo ficheiro quando os
+/// seus componentes coincidem — a comparação por string falha no
+/// Windows, onde o mesmo caminho se escreve com `\` e com `/`
+/// consoante a origem (ex.: registo guardado com `/`, procura com
+/// `\` — foi o que partiu o CI Windows na run #30: a duração
+/// registada nunca casava, o motor decodificava tudo e o bloco de
+/// 60 min enchia-se com 60 itens de 1 min em vez de 20 de 3 min).
+/// A comparação por componentes normaliza ainda separadores
+/// redundantes e barras finais. Não toca na reserva por nome
+/// (`procurar_por_caminho` continua a exigir o ficheiro existente
+/// no disco — C8/D1-N1).
+pub fn mesmo_caminho(a: &str, b: &str) -> bool {
+    Path::new(a) == Path::new(b)
+}
+
 impl RegistroFicheiros {
     /// Registro vazio.
     pub fn novo() -> Self {
@@ -468,7 +483,11 @@ impl RegistroFicheiros {
     /// registado e veicula sempre, como antes).
     pub fn procurar_por_caminho(&self, caminho: &Path) -> Option<&FicheiroRegistado> {
         let alvo = caminho.to_string_lossy();
-        if let Some(exacto) = self.ficheiros.iter().find(|f| f.ficheiro == alvo) {
+        if let Some(exacto) = self
+            .ficheiros
+            .iter()
+            .find(|f| mesmo_caminho(&f.ficheiro, alvo.as_ref()))
+        {
             return Some(exacto);
         }
         // Reserva: comparar só o nome do ficheiro (o caminho
@@ -532,7 +551,7 @@ impl RegistroFicheiros {
         if let Some(codigo) = &registo.codigo {
             let chave = chave_codigo(codigo);
             let conflito = self.ficheiros.iter().find(|f| {
-                f.ficheiro != registo.ficheiro
+                !mesmo_caminho(&f.ficheiro, &registo.ficheiro)
                     && f.codigo.as_deref().map(chave_codigo) == Some(chave.clone())
             });
             if let Some(outro) = conflito {
@@ -550,7 +569,7 @@ impl RegistroFicheiros {
         if let Some(existente) = self
             .ficheiros
             .iter_mut()
-            .find(|f| f.ficheiro == registo.ficheiro)
+            .find(|f| mesmo_caminho(&f.ficheiro, &registo.ficheiro))
         {
             *existente = registo;
         } else {
@@ -564,7 +583,8 @@ impl RegistroFicheiros {
     /// no disco fica intacto.)
     pub fn remover_por_ficheiro(&mut self, caminho: &str) -> bool {
         let antes = self.ficheiros.len();
-        self.ficheiros.retain(|f| f.ficheiro != caminho);
+        self.ficheiros
+            .retain(|f| !mesmo_caminho(&f.ficheiro, caminho));
         self.ficheiros.len() != antes
     }
 

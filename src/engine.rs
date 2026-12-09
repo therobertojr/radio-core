@@ -53,7 +53,7 @@ use crate::map_parser::{
 };
 use crate::play_log::{PlayLog, PlayLogEntry};
 use crate::queue::{QueueItem, QueueItemKind, QueueOrigin};
-use crate::registro_ficheiros::RegistroFicheiros;
+use crate::registro_ficheiros::{mesmo_caminho, RegistroFicheiros};
 use crate::resolver::{Resolucao, Resolver};
 use crate::schedule::{
     itens_fixos_por_agenda, minutos_agenda_de_item_fixo, Block, BlockMode, Schedule,
@@ -626,7 +626,9 @@ impl PlayoutEngine {
         let faixa = caminho
             .and_then(|c| {
                 let alvo = c.to_string_lossy();
-                self.cadastro_faixas.iter().find(|t| t.path == alvo)
+                self.cadastro_faixas
+                    .iter()
+                    .find(|t| mesmo_caminho(&t.path, alvo.as_ref()))
             })
             .or_else(|| {
                 codigo.and_then(|c| {

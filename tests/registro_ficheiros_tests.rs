@@ -3,9 +3,9 @@
 
 use radio_core::map_parser::{parse_map_com_registro, MapItemKind};
 use radio_core::{
-    chave_codigo, epoch_de_iso8601, iso8601_de_epoch, validar_codigo_arquivo, EtiquetasAudio,
-    FicheiroRegistado, FileStore, Pastas, RegistroCodigos, RegistroFicheiros, Resolver,
-    TipoFicheiro,
+    chave_codigo, epoch_de_iso8601, iso8601_de_epoch, mesmo_caminho, validar_codigo_arquivo,
+    EtiquetasAudio, FicheiroRegistado, FileStore, Pastas, RegistroCodigos, RegistroFicheiros,
+    Resolver, TipoFicheiro,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -527,6 +527,89 @@ fn procurar_por_caminho_por_nome_nao_vale_noutra_pasta() {
         "o registo forjado noutra pasta não pode filtrar o verdadeiro"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ─── CI Windows #30: o casamento por caminho é por componentes ──────
+// A comparação por string falhava no Windows: o mesmo caminho escreve-se
+// com `\` ou com `/` consoante a origem (registo guardado com `/`,
+// procura com `\`), por isso a duração registada nunca casava e o
+// motor decodificava tudo — o bloco de 60 min enchia-se com 60 itens
+// de 1 min em vez de 20 de 3 min
+// (`grade_usa_duracao_registada_sem_decodificar`, run #30). No Linux
+// o mesmo mecanismo prova-se com separadores redundantes, que a
+// comparação por string também não normaliza.
+
+#[test]
+fn mesmo_caminho_ignora_separadores_redundantes() {
+    assert!(mesmo_caminho(
+        "/radio/Musicas/0001-negativa.mp3",
+        "/radio//Musicas/0001-negativa.mp3"
+    ));
+    assert!(mesmo_caminho(
+        "/radio/Musicas/0001-negativa.mp3",
+        "/radio/Musicas/0001-negativa.mp3/"
+    ));
+    assert!(!mesmo_caminho(
+        "/radio/Musicas/0001-negativa.mp3",
+        "/radio/Comerciais/0001-negativa.mp3"
+    ));
+    assert!(!mesmo_caminho(
+        "/radio/Musicas/0001-negativa.mp3",
+        "/radio/Musicas/0002-positiva.mp3"
+    ));
+}
+
+#[test]
+fn procurar_por_caminho_casa_com_separadores_redundantes() {
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            "/radio/Musicas/0001-negativa.mp3",
+            TipoFicheiro::Musica,
+            None,
+            None,
+            None,
+        ))
+        .unwrap();
+    // Sem o casamento por componentes, a string difere e a reserva
+    // por nome falha (o ficheiro não existe no disco) — devolvia None.
+    let achado = registros
+        .procurar_por_caminho(Path::new("/radio//Musicas/0001-negativa.mp3"))
+        .expect("o caminho com separadores redundantes é o mesmo ficheiro");
+    assert_eq!(achado.ficheiro, "/radio/Musicas/0001-negativa.mp3");
+    assert_eq!(achado.duracao_ms, Some(30_000));
+}
+
+#[test]
+fn adicionar_actualiza_em_vez_de_duplicar_com_separadores_diferentes() {
+    // Registar o mesmo ficheiro com o caminho escrito de outra
+    // forma actualiza o registo em vez de criar um duplicado (com
+    // a comparação por string, o segundo registo nem sequer chegava
+    // a ser dedup: ou duplicava, ou rebentava no conflito de código).
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            "/radio/Musicas/0001-negativa.mp3",
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            None,
+        ))
+        .unwrap();
+    registros
+        .adicionar(registado(
+            "/radio//Musicas/0001-negativa.mp3",
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        registros.ficheiros.len(),
+        1,
+        "o mesmo ficheiro registado duas vezes não pode duplicar"
+    );
 }
 
 #[test]
