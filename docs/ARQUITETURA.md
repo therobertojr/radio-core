@@ -72,12 +72,12 @@ estruturas em memória que o espelham:
 
 | Passo | Estado |
 |---|---|
-| Scaffold + parser `.txt` + testes | **esta fatia** |
-| Motor de playout (Prompt 2): decode Symphonia, ring buffer, crossfade, `AudioSink` real com `cpal` | por fazer |
-| UI Play It! | por fazer |
-| Make It! (editor dos mesmos `.txt`) | por fazer |
-| Record It!: gravação + relatório ECAD `.exp` + comprovante | por fazer — **layout `.exp` por confirmar com o ECAD** |
-| Empacotamento (`.msi`/`.deb`/`.AppImage`) e teste de estúdio | por fazer |
+| Scaffold + parser `.txt` + testes | feito (71 testes no `radio-core`) |
+| Motor de playout (Prompt 2): decode Symphonia, ring buffer, crossfade, `AudioSink` real com `cpal` | feito; refinamentos na Fase 0 do plano de execução (agendador por relógio, AU-C5/AU-C6) |
+| UI Play It! | feita; pendências na Fase 0 (seletor do mapa do dia, AU-C1; login, AU-C3) |
+| Make It! (editor dos mesmos `.txt`) | feito; pendência na Fase 0 (validação com códigos personalizados, AU-C4) |
+| Record It!: gravação + relatório + comprovante | gravação feita; relatório de auditoria em CSV feito; exportação `.exp` do ECAD **em pausa** por decisão da emissora (08/12/2026) — o layout `.exp` continua por confirmar com o ECAD |
+| Empacotamento (`.msi`/`.deb`) e teste de estúdio | `.msi` e `.deb` gerados pelo CI (Windows + Linux, verdes); AppImage removido por decisão D4; teste de estúdio no PC da emissora pendente |
 
 ## Decisões desta fatia
 

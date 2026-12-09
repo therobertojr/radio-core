@@ -1,5 +1,14 @@
 # Formato do mapa / grade em `.txt`
 
+> **Cópia canônica da gramática.** Este documento, no repositório
+> `radio-core`, é a única fonte da gramática do `.txt`. As cópias em
+> `play-it/docs/FORMATO-TXT.md`, `make-it/docs/FORMATO-TXT.md` e
+> `docs/formato-mapa-txt.md` (raiz do projeto) são só apontadores para
+> aqui. Em caso de conflito, **vale este documento** — e a divergência
+> corrige-se no mesmo commit.
+>
+> No GitHub: <https://github.com/therobertojr/radio-core/blob/main/docs/FORMATO-TXT.md>
+
 **Fonte:** `guia-design-automacao-radio.md` §5.1. Este documento é a
 especificação da gramática. O parser do `radio-core`
 (`src/map_parser.rs`, partilhado pelo Play It! e pelo Make It!)
@@ -42,6 +51,21 @@ Ficheiros no disco (exemplo do guia §7):
   pastas.json         ← espelho legível das pastas registadas
 ```
 
+### 1.1 Nome do ficheiro do mapa
+
+Use o padrão `AAAA-MM-DD-<dia>.txt` — ex.: `2026-12-08-seg.txt`.
+O Play It! carrega o mapa que o operador escolher; a escolha do mapa
+do dia pela data ainda está em curso (Fase 0 do plano de execução,
+achado AU-C1) — até lá, confirme o ficheiro carregado na tela do
+Play It! antes de ir ao ar.
+
+### 1.2 Codificação e fim de linha
+
+- Texto puro (UTF-8, sem BOM).
+- Fim de linha `LF` ou `CRLF` — o parser aceita os dois (o Bloco de
+  Notas do Windows escreve `CRLF`; o editor do Linux escreve `LF`).
+- Sem formatação: nada de negrito, cores ou tabelas. É texto.
+
 ---
 
 ## 2. Mapa comercial — gramática
@@ -73,9 +97,32 @@ Ficheiros no disco (exemplo do guia §7):
 | `VHC` | Vinheta de hora certa | Pasta `Vinhetas/` |
 | `HC` | Hora certa (voz) | Pasta `HoraCerta/` — ficheiros `HH` + `MM` |
 | `55`, `23`… | Comercial / spot por código numérico | Pasta `Comerciais/` — ficheiro cujo nome começa pelo código, ex.: `0055 - Cliente X.mp3` |
-| `MUS:<codigo>` | Música por código **[proposta]** | Pasta `Musicas/` |
+| `MUS:<codigo>` | Música por código | Pasta `Musicas/` |
 | `TRILHA:<codigo>` | Trilha | Pasta `Trilhas/` |
 | `TEXTO:<codigo>` | Texto ao vivo (`.rtf`/`.txt`) | Pasta `Textos/` |
+
+**Sobre `TEMP` (descontinuado em 08/12/2026):** a emissora não usa
+leitura de temperatura; o código deixou de resolver e deixou de ser
+um código padrão, mas continua reservado para não poder ser recriado
+com outro significado. Mapas com `TEMP` dão um aviso de validação
+("código descontinuado") e o item é descartado, sem quebrar o mapa.
+
+**Sobre os prefixos `MUS:` / `TRILHA:` / `TEXTO:`:** estão
+confirmados no resolvedor do `radio-core` (`src/resolver.rs`) — não
+são proposta. Não invente outros prefixos sem atualizar esta tabela
+e a gramática.
+
+**Sobre o sufixo `-R` (refrão, NF-DOC-4):** `MUS:<código>-R` é **erro
+de validação** — o refrão ainda não é suportado. O item é descartado
+(com aviso) e o resto do mapa/grade lê-se na mesma; escreva a música
+sem o sufixo (`MUS:1234`).
+
+**Sobre os códigos numéricos:** o código é a chave; a pasta
+registada resolve código → ficheiro. O ficheiro chama-se, por
+exemplo, `0055 - Cliente X.mp3` (código com zeros à esquerda + nome
+do cliente). O zero à esquerda é convenção de organização, não
+obrigação do parser: o que o parser vê é o número `55` no mapa, e
+quem resolve é a pasta registada.
 
 ### 2.3 Exemplo — mapa de exemplo 06:00–08:00
 
@@ -180,18 +227,50 @@ descartado sem quebrar o resto do mapa. Ou seja: criar o código no
 registro **antes** de o usar no mapa; o Make It! assinala-o como
 desconhecido na validação pré-ar se faltar.
 
-**Como criar/editar (Make It! — tela “Cadastro de Códigos”, futura):**
-um formulário com os campos acima, com a validação aplicada ao
-guardar, e a lista dos códigos existentes com a pasta e o modo de
-cada um. Até essa tela existir, o `codigos.json` edita-se à mão
-(ou com o exemplo `fixtures/codigos-exemplo.json` como base) — o
-formato é o mesmo que a tela vai escrever.
+**Como criar/editar (Make It! — tela “Cadastro de Códigos”, aba
+Cadastro de Códigos):** um formulário com os campos acima, com a
+validação aplicada ao guardar, e a lista dos códigos existentes com
+a pasta e o modo de cada um. Quem preferir editar à mão pode editar
+o `codigos.json` diretamente (ou com o exemplo
+`fixtures/codigos-exemplo.json` como base) — o formato é o mesmo
+que a tela escreve.
 
 Exemplo de mapa com códigos personalizados:
 
 ```text
 08:00 VHTV, 55, VHTVP1, VHC, HC
 ```
+
+### 2.6 Marcadores de modo do bloco — FIXO / DESCARTE / LOCKED
+
+Uma linha do mapa com só o horário e a palavra do modo declara o
+modo de relógio operacional do bloco que começa nesse horário (não é
+um horário com itens):
+
+```text
+06:00 VH, 55, 23
+07:00 FIXO
+07:00 VH, 12, 42, VHC, HC
+08:00 DESCARTE
+08:00 VH, 23, 62, VHC, HC
+```
+
+| Marcador | Significado |
+|---|---|
+| `HH:MM FIXO` | O bloco começa à hora exata e **corta o item anterior** (com fade-out). Uso típico: blocos comerciais, que não podem atrasar. |
+| `HH:MM DESCARTE` | O bloco **espera o item atual terminar** e descarta as inserções que ultrapassam o início do próximo bloco. Não corta áudio no meio. |
+| `HH:MM LOCKED` | O bloco **não se edita no ar**: não se pode adicionar, remover nem mover inserções dele. O bloqueio faz-se ao escrever o mapa/grade e desfaz-se editando o `.txt` — nesta versão não há botão nem comando para bloquear/desbloquear (ação 15 da tabela de permissões, sem UI). |
+| (sem marcador) | Bloco normal: segue a fila em sequência; se atrasar, começa atrasado e o atraso fica no log. |
+
+Regras:
+
+- O marcador vale para o bloco que começa **nesse horário**; um
+  marcador sem horário com itens nesse mapa é ignorado.
+- Quando há grade do dia, a agenda vem da grade (ver §3.1,
+  segmento `MODO=`); os marcadores do mapa não se aplicam nesse dia.
+- `FIXO` a meio de uma linha de itens (`07:00 FIXO, 55`) **não** é
+  marcador: `FIXO` aí é código desconhecido e dá erro de validação.
+  O marcador é só a linha com o horário e a palavra do modo.
 
 ## 3. Grade musical (`.txt` semanal)
 
@@ -203,15 +282,51 @@ só precisa de gerar o mesmo ficheiro.
 
 ```text
 # seg.txt — blocos musicais de segunda-feira
-# BLOCO HH:MM-HH:MM | PASTA=<nome> | REGRA=<regra> | META=<estilo>:<n>
+# BLOCO HH:MM-HH:MM | PASTA=<nome> | REGRA=<regra> | META=<estilo>:<n> | MODO=<modo>
 # REGRA: sorteio | sequencial | sem_repetir_2h | sem_repetir_artista_1h
+# MODO: normal | FIXO | DESCARTE | LOCKED (sem MODO=, o bloco é normal)
 
 BLOCO 06:00-09:00 | PASTA=Musicas_FM | REGRA=sem_repetir_artista_1h | META=sertanejo:40%,pop:30%,mpb:30%
 BLOCO 09:00-12:00 | PASTA=Musicas_FM | REGRA=sorteio
 BLOCO 12:00-13:00 | PASTA=Musicas_FM | REGRA=sequencial
+BLOCO 07:00-07:05 | PASTA=Comerciais | REGRA=sorteio | MODO=FIXO
 ```
 
 Este exemplo é o ficheiro `fixtures/grade-seg.txt`.
+
+| Campo | Obrigatório | Significado |
+|---|---|---|
+| `BLOCO HH:MM-HH:MM` | Sim | Intervalo do bloco. O fim é exclusivo: `06:00-09:00` cobre até às 09:00. |
+| `PASTA=<nome>` | Sim | Nome da pasta registada (ex.: `Musicas_FM`). |
+| `REGRA=<regra>` | Não (por padrão: `sorteio`) | Como escolher as músicas: ver a tabela abaixo. |
+| `META=<estilo>:<n>,...` | Não | Metas por estilo, em percentagem. Têm de somar 100%. |
+| `MODO=<modo>` | Não (por padrão: `normal`) | Modo de relógio operacional do bloco: `FIXO` (começa à hora exata, corta o item anterior), `DESCARTE` (espera o item terminar e descarta a sobra) ou `LOCKED` (o bloco não se edita no ar). É a forma de autoria dos modos nesta versão — ver §2.6. Os segmentos aceitam-se em qualquer ordem. |
+
+**Regras de sorteio:**
+
+| Regra | Significado |
+|---|---|
+| `sorteio` | Escolha aleatória dentro da pasta. |
+| `sequencial` | Toca os ficheiros por ordem (alfabética ou de cadastro). |
+| `sem_repetir_2h` | Não repete a mesma música dentro de 2 horas. |
+| `sem_repetir_artista_1h` | Não repete o mesmo artista dentro de 1 hora. |
+
+**Metas por estilo:** `META=sertanejo:40%,pop:30%,mpb:30%` quer dizer
+que, em 10 músicas do bloco, cerca de 4 são sertanejo, 3 pop e 3 MPB.
+O estilo vem do género (ID3) da música, guardado no cadastro. As
+metas têm de somar 100% — o editor do Make It! recusa o bloco se não
+somarem, e o parser também valida a soma (um bloco com metas a somar
+60% ou 140% dá erro de validação).
+
+**Blocos e buracos:** se houver um intervalo sem bloco (ex.: nada
+entre as 13:00 e as 18:00), a validação do Make It! assinala o buraco
+como aviso. O ideal é cobrir o dia inteiro com blocos. Dois blocos do
+mesmo dia não se podem sobrepor.
+
+> **Blocos noturnos (atravessam a meia-noite):** o parser aceita
+> `BLOCO 22:00-06:00` — fim ≤ início é travessia da meia-noite,
+> nunca erro. A grade do dia D cobre 22:00 de D até 06:00 de D+1 e
+> a madrugada pertence ao dia anterior.
 
 ### 3.2 Grade item a item (controlo total)
 

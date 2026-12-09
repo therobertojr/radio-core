@@ -73,17 +73,15 @@ for erro in &erros {
 }
 ```
 
-### Por git (quando o repositório remoto existir)
+### Por git (repositório público)
 
 ```toml
 [dependencies]
-radio_core = { git = "https://github.com/<organizacao>/radio-core", branch = "main" }
+radio_core = { git = "https://github.com/therobertojr/radio-core", branch = "main" }
 ```
 
-> ⚠️ **Ainda não existe repositório remoto**: nesta fatia não foi criado
-> repositório no GitHub nem feito push. Substituir `<organizacao>` pelo
-> URL real quando o repositório for criado. Para fixar uma versão exata,
-> usar `rev = "<commit>"` ou `tag = "v0.1.0"` em vez de `branch`.
+Para fixar uma versão exata, usar `rev = "<commit>"` ou
+`tag = "v0.1.0"` em vez de `branch`.
 
 ### Por versão publicada (futuro)
 
