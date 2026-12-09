@@ -559,9 +559,8 @@ pub fn parse_grade_com_registro(
             }
             continue;
         }
-        match parse_linha_item_fixo(line, line_no, registro, &mut errors) {
-            Some(entry) => grade.itens_fixos.push(entry),
-            None => {}
+        if let Some(entry) = parse_linha_item_fixo(line, line_no, registro, &mut errors) {
+            grade.itens_fixos.push(entry);
         }
     }
 
