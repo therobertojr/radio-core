@@ -331,18 +331,66 @@ impl RegistroCodigos {
     /// Formato aceite: `{"versao": 1, "personalizados": [...]}`.
     /// Os 3 padrões não vêm no ficheiro — são sempre adicionados pelo
     /// [`RegistroCodigos::padrao`].
+    ///
+    /// Carga **tolerante** (AU-M18): uma entrada inválida (código mau,
+    /// pasta vazia, duplicado, JSON de entrada incompleto) é saltada
+    /// — o resto do registro continua a valer. Só um JSON que nem sequer
+    /// se consegue ler como objeto (sintaxe partida, `personalizados`
+    /// sem ser lista) é que falha o registro inteiro. Use
+    /// [`RegistroCodigos::carregar_de_json_com_avisos`] para saber
+    /// quais as entradas saltadas e porquê.
     pub fn carregar_de_json(json: &str) -> Result<Self, String> {
-        let mut registro: Self =
-            serde_json::from_str(json).map_err(|e| format!("codigos.json inválido: {e}"))?;
-        registro.versao = 1;
-        // Os padrões não vêm no ficheiro; reconstruí-los aqui para
-        // que resolver() os encontre também num registro carregado.
-        registro.padroes = Self::codigos_padrao();
-        let problemas = registro.validar_todos();
-        if let Some(primeiro) = problemas.into_iter().next() {
-            return Err(primeiro);
+        Self::carregar_de_json_com_avisos(json).map(|(registro, _avisos)| registro)
+    }
+
+    /// Como [`RegistroCodigos::carregar_de_json`], mas devolve também
+    /// os avisos das entradas saltadas (uma por entrada inválida, em
+    /// pt-BR, com o índice da entrada). A aplicação deve mostrar estes
+    /// avisos ao operador — um `codigos.json` editado à mão com um erro
+    /// já não deita abaixo o registro inteiro, mas o operador tem de
+    /// saber que uma entrada foi ignorada.
+    pub fn carregar_de_json_com_avisos(json: &str) -> Result<(Self, Vec<String>), String> {
+        let valor: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| format!("codigos.json inválido: {e}"))?;
+        let objeto = valor
+            .as_object()
+            .ok_or_else(|| "codigos.json inválido: esperado um objeto JSON.".to_string())?;
+        let mut registro = Self::padrao();
+        let mut avisos = Vec::new();
+        let entradas = match objeto.get("personalizados") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| {
+                    "codigos.json inválido: \"personalizados\" tem de ser uma lista.".to_string()
+                })?
+                .clone(),
+        };
+        for (idx, entrada) in entradas.iter().enumerate() {
+            let codigo: CodigoPersonalizado = match serde_json::from_value(entrada.clone()) {
+                Ok(c) => c,
+                Err(e) => {
+                    avisos.push(format!(
+                        "Entrada {idx} do registro ignorada (JSON inválido): {e}."
+                    ));
+                    continue;
+                }
+            };
+            if codigo.pasta.trim().is_empty() {
+                avisos.push(format!(
+                    "Entrada {idx} do registro ignorada: o código {:?} não tem pasta.",
+                    codigo.codigo
+                ));
+                continue;
+            }
+            match registro.adicionar(codigo) {
+                Ok(()) => {}
+                Err(erro) => {
+                    avisos.push(format!("Entrada {idx} do registro ignorada: {erro}"));
+                }
+            }
         }
-        Ok(registro)
+        Ok((registro, avisos))
     }
 
     /// Lê um registro a partir de um ficheiro JSON no disco.

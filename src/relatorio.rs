@@ -24,9 +24,26 @@
 //!   voltar a precisar dele, mas nada na UI ou nas docs o oferece
 //!   como entrega.
 
-use crate::play_log::PlayLog;
+use crate::audio::epoch_de_iso8601;
+use crate::play_log::{PlayLog, PlayLogEntry};
 use crate::track::Track;
 use serde::{Deserialize, Serialize};
+
+/// Duração executada de uma entrada do log (ms): `ended_at -
+/// started_at`, em ISO 8601 (fuso da emissora, -180 min). É a duração
+/// que foi mesmo ao ar — um item cortado a meio conta o tempo
+/// executado, não a duração do ficheiro. `None` sem fim registado,
+/// com hora inválida ou com fim antes do início: aí vale a duração do
+/// cadastro, quando houver (AU-M27, item 3.6 do plano).
+fn duracao_executada_ms(entrada: &PlayLogEntry) -> Option<u64> {
+    let fim = entrada.ended_at.as_deref()?;
+    let inicio = epoch_de_iso8601(&entrada.started_at, -180)?;
+    let fim = epoch_de_iso8601(fim, -180)?;
+    if fim < inicio {
+        return None;
+    }
+    Some((fim - inicio) * 1000)
+}
 
 /// Uma música executada, com o cadastro cruzado.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,8 +87,9 @@ pub struct LinhaSpot {
 /// Relatório de execução musical (ECAD) a partir do log.
 ///
 /// Só entram as entradas do log que foram mesmo ao ar (`aired`) e
-/// são do tipo `"musica"`. A duração vem do log quando o fim está
-/// registado; sem fim, usa-se a duração do cadastro.
+/// são do tipo `"musica"`. A duração é a **executada** (`ended_at -
+/// started_at` do log); sem fim registado, usa-se a duração do
+/// cadastro (AU-M27).
 pub fn relatorio_musicas(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaMusica> {
     log.entries
         .iter()
@@ -82,10 +100,11 @@ pub fn relatorio_musicas(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaMusica> 
                     .iter()
                     .find(|t| t.code.as_deref() == Some(c.as_str()))
             });
-            // A duração executada vem do cadastro (o log regista
-            // início/fim em ISO 8601; a duração exata em ms é a do
-            // ficheiro cadastrado).
-            let duracao_ms = faixa.and_then(|t| t.duration_ms);
+            // AU-M27: a duração executada vem do log (o que foi mesmo
+            // ao ar, incluindo cortes); a do cadastro só vale quando o
+            // log não tem fim registado.
+            let duracao_ms =
+                duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
             let divergencia = match (faixa, &e.sha256_snapshot) {
                 (Some(t), Some(sha_log)) => match &t.sha256 {
                     Some(sha_cad) if sha_cad != sha_log => {
@@ -116,7 +135,9 @@ pub fn relatorio_musicas(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaMusica> 
 /// Relatório de veiculação de spots (comprovante de anunciante).
 ///
 /// Só entram as entradas do log que foram mesmo ao ar (`aired`) e
-/// são do tipo `"comercial"`.
+/// são do tipo `"comercial"`. A duração é a **executada** (log); sem
+/// fim registado, usa-se a duração do cadastro (AU-M27, como nas
+/// músicas).
 pub fn relatorio_spots(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaSpot> {
     log.entries
         .iter()
@@ -127,6 +148,8 @@ pub fn relatorio_spots(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaSpot> {
                     .iter()
                     .find(|t| t.code.as_deref() == Some(c.as_str()))
             });
+            let duracao_ms =
+                duracao_executada_ms(e).or_else(|| faixa.and_then(|t| t.duration_ms));
             let divergencia = match (faixa, &e.sha256_snapshot) {
                 (Some(t), Some(sha_log)) => match &t.sha256 {
                     Some(sha_cad) if sha_cad != sha_log => {
@@ -142,7 +165,7 @@ pub fn relatorio_spots(log: &PlayLog, cadastro: &[Track]) -> Vec<LinhaSpot> {
                 titulo: faixa
                     .and_then(|t| t.title.clone())
                     .unwrap_or_else(|| e.title_snapshot.clone()),
-                duracao_ms: faixa.and_then(|t| t.duration_ms),
+                duracao_ms,
                 sha256_quando_tocou: e.sha256_snapshot.clone(),
                 divergencia,
             }

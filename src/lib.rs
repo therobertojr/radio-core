@@ -33,15 +33,19 @@
 //! | [`registro_ficheiros`] | Cadastro de ficheiros: tipo, código único e validade |
 //! | [`ring`] | Ring buffer SPSC para o callback de áudio (só drena) |
 //! | [`engine`] | Motor de playout (fila, crossfade, silêncio, emergência) |
+//! | [`agendador`] | Agendador por relógio: minutos de agenda, FIXO/DESCARTE, grade do dia |
 //! | [`recorder`] | Gravação do mix bus em WAV, com corte e SHA-256 |
 //! | [`relatorio`] | Relatórios do log (músicas, spots, auditoria agregada por ficheiro em CSV) |
 
+pub mod agendador;
 pub mod audio;
 pub mod codigos;
 pub mod decode;
 pub mod ecad;
 pub mod engine;
+pub mod ffmpeg;
 pub mod map_parser;
+pub mod operadores;
 pub mod play_log;
 pub mod queue;
 pub mod recorder;
@@ -50,8 +54,10 @@ pub mod relatorio;
 pub mod resolver;
 pub mod ring;
 pub mod schedule;
+pub mod sequencial;
 pub mod track;
 
+pub use agendador::{dias_desde_epoca, minutos_agenda, minutos_dia_de_iso};
 pub use audio::{epoch_de_iso8601, iso8601_de_epoch, AudioSink, Clock, RelogioSistema};
 pub use codigos::{
     validar_codigo, CodigoPersonalizado, ModoResolucao, RegistroCodigos, TipoCodigo,
@@ -61,11 +67,13 @@ pub use decode::{decode_file, precisa_fallback_externo, DecodeError, DecodedAudi
 pub use ecad::{to_exp_line, validate_ecad_record, EcadRecord};
 pub use engine::{
     tipo_nome, Decodificador, DecodificadorSymphonia, EngineConfig, EstadoMotor, ItemResolvido,
-    PlayoutEngine, ResumoItem,
+    PlayoutEngine, RegrasMistura, ResumoItem,
 };
 pub use map_parser::{
-    format_map, map_to_json, parse_grade_blocks, parse_map, parse_map_com_registro, GradeBlock,
-    GradeMeta, GradeRule, MapEntry, MapFile, MapItem, MapItemKind, ParseError,
+    format_grade, format_map, map_to_json, parse_grade, parse_grade_blocks,
+    parse_grade_com_registro, parse_map, parse_map_com_registro, ComentarioMapa, Grade,
+    GradeBlock, GradeMeta, GradeRule, MapEntry, MapFile, MapItem, MapItemKind, ModoBloco,
+    ParseError,
 };
 pub use play_log::{PlayLog, PlayLogEntry};
 pub use queue::{PlayQueue, QueueItem, QueueItemKind, QueueOrigin};
@@ -78,7 +86,7 @@ pub use relatorio::{
     relatorio_auditoria, relatorio_auditoria_csv, relatorio_ecad_csv, relatorio_musicas,
     relatorio_spots, LinhaAuditoria, LinhaMusica, LinhaSpot,
 };
-pub use resolver::{e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver};
+pub use resolver::{casa_com_prefixo, e_audio, FileStore, FsFileStore, Pastas, Resolucao, Resolver};
 pub use ring::RingBuffer;
 pub use schedule::{Block, BlockMode, Schedule};
 pub use track::{compute_md5, compute_sha256, hash_file, CuePoints, Track};

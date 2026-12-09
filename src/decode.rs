@@ -2,12 +2,13 @@
 //!
 //! **Symphonia primeiro** (guia §3.1, §11.2): MP3, FLAC, AAC-LC,
 //! Vorbis, WAV, MP4/M4A, ALAC. A Symphonia **não cobre bem Opus nem
-//! WMA** — para esses formatos [`decode_file`] devolve
-//! [`DecodeError::PrecisaFallbackExterno`], e a camada da aplicação
-//! (Play It!) pode decodificar com o `ffmpeg` externo (só decoders,
-//! LGPL) — ver `play-it/src-tauri/src/audio.rs`. O `core` nunca chama
-//! processos externos nem APIs de SO: a decisão de usar o fallback
-//! pertence à aplicação, que passa o PCM já decodificado ao motor.
+//! WMA** — para esses formatos [`decode_file`] tenta o `ffmpeg`
+//! embutido ([`crate::ffmpeg`], decisão D3) e só devolve
+//! [`DecodeError::PrecisaFallbackExterno`] quando não há `ffmpeg` em
+//! lado nenhum. O `core` nunca chama processos de rede nem APIs de
+//! SO para áudio: a excepção documentada é o `ffmpeg` local, que é
+//! uma operação de ficheiro como a leitura que já se fazia aqui — ver
+//! `src/ffmpeg.rs`.
 //!
 //! A decodificação corre **fora do callback de áudio**: o motor
 //! (`engine.rs`) decodifica (ou pré-carrega) numa thread de trabalho e
@@ -163,8 +164,9 @@ pub fn precisa_fallback_externo(caminho: &Path) -> bool {
 /// Decodifica um ficheiro de áudio inteiro para PCM `f32`.
 ///
 /// - Ficheiro em falta → [`DecodeError::NaoEncontrado`].
-/// - `.opus` / `.wma` → [`DecodeError::PrecisaFallbackExterno`]
-///   (a Symphonia não cobre bem estes formatos).
+/// - `.opus` / `.wma` → tenta o `ffmpeg` embutido
+///   ([`crate::ffmpeg::descobrir_ffmpeg`]); sem `ffmpeg` em lado
+///   nenhum, devolve [`DecodeError::PrecisaFallbackExterno`].
 /// - Ficheiro corrompido ou sem faixa de áudio →
 ///   [`DecodeError::Corrompido`].
 /// - Pacotes que falham a meio são saltados (um pacote mau não deita
@@ -180,13 +182,16 @@ pub fn decode_file(caminho: &Path) -> Result<DecodedAudio, DecodeError> {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        return Err(DecodeError::PrecisaFallbackExterno {
-            extensao: extensao.clone(),
-            mensagem: format!(
-                "O formato .{extensao} não é decodificado pela Symphonia — \
-                 é preciso o fallback externo (ffmpeg/libopus). Ver guia §11.2."
-            ),
-        });
+        return match crate::ffmpeg::descobrir_ffmpeg() {
+            Some(ffmpeg) => crate::ffmpeg::decodificar_com_ffmpeg(&ffmpeg, caminho),
+            None => Err(DecodeError::PrecisaFallbackExterno {
+                extensao: extensao.clone(),
+                mensagem: format!(
+                    "O formato .{extensao} não é decodificado pela Symphonia e não foi \
+                     encontrado nenhum ffmpeg (embutido, RADIO_FFMPEG ou PATH). Ver guia §11.2."
+                ),
+            }),
+        };
     }
     let ficheiro = File::open(caminho).map_err(|e| {
         DecodeError::Corrompido(format!("não foi possível abrir {}: {e}", caminho.display()))

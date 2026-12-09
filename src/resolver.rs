@@ -6,12 +6,12 @@
 //!
 //! | Código | Pasta | Regra |
 //! |---|---|---|
-//! | `55`, `23`… | `Comerciais/` | ficheiro cujo nome começa pelo código com zeros à esquerda (`0055 - Cliente X.mp3`) |
+//! | `55`, `23`… | `Comerciais/` | ficheiro cujo nome começa pelo código com zeros à esquerda (`0055 - Cliente X.mp3`), seguido de delimitador (AU-M8) |
 //! | `VH`, `VHC` | `Vinhetas/` | sorteio determinístico na pasta |
 //! | `HC` | `HoraCerta/` | ficheiro `HHMM…` (ex.: `0600.mp3` para as 06:00) |
-//! //! | `MUS:<c>` | `Musicas/` | nome começa pelo código |
-//! | `TRILHA:<c>` | `Trilhas/` | nome começa pelo código |
-//! | `TEXTO:<c>` | `Textos/` | nome começa pelo código (não é áudio — devolve [`Resolucao::Texto`]) |
+//! //! | `MUS:<c>` | `Musicas/` (ou `Musicas_FM`, AU-B5) | como os comerciais, com zeros à esquerda (AU-B9) |
+//! | `TRILHA:<c>` | `Trilhas/` | nome começa pelo código, com delimitador (AU-M8) |
+//! | `TEXTO:<c>` | `Textos/` | nome começa pelo código, só `.txt`/`.rtf` (AU-B9) — devolve [`Resolucao::Texto`] |
 //! | `VHTV`, `VHTVP1`, … | pasta do registro | `RegistroCodigos::resolver` + modo (`FicheiroExato` / `SorteioNaPasta` / `SequencialNaPasta`) |
 //!
 //! O `core` nunca toca no disco diretamente aqui: o acesso às pastas
@@ -66,46 +66,120 @@ impl FileStore for FsFileStore {
 /// As pastas registadas da emissora (guia §7).
 ///
 /// `base` é a pasta da rádio (ex.: `~/Radio/`); os restantes campos
-/// são os nomes das pastas dentro dela. Os nomes por omissão são os
-/// do guia §7.
+/// são os **caminhos completos** de cada pasta de trabalho. Por omissão
+/// são `base` + o nome fixo do guia §7; quando há um `pastas.json` na
+/// pasta base, os caminhos dele valem (AU-A9) e os nomes fixos só são o
+/// fallback para os tipos que o ficheiro não traz.
+///
+/// Os caminhos vêm de [`Pastas::nova`] (nomes fixos) ou de
+/// [`Pastas::de_json`] / [`Pastas::carregar_de_ficheiro`]
+/// (`pastas.json` — o formato que o Gestor do Play It! e o Make It!
+/// escrevem: lista de `{codigo, nome, caminho, tipo, ...}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pastas {
     /// Pasta da rádio (ex.: `~/Radio/`).
     pub base: PathBuf,
     /// Pasta das músicas (`Musicas` por omissão; `Musicas_FM` nas grades).
-    pub musicas: String,
+    pub musicas: PathBuf,
     /// Pasta das vinhetas.
-    pub vinhetas: String,
+    pub vinhetas: PathBuf,
     /// Pasta dos comerciais.
-    pub comerciais: String,
+    pub comerciais: PathBuf,
     /// Pasta das trilhas.
-    pub trilhas: String,
+    pub trilhas: PathBuf,
     /// Pasta da hora certa.
-    pub hora_certa: String,
+    pub hora_certa: PathBuf,
     /// Pasta dos textos ao vivo.
-    pub textos: String,
+    pub textos: PathBuf,
     /// Pasta da fila de emergência.
-    pub emergencia: String,
+    pub emergencia: PathBuf,
 }
 
 impl Pastas {
     /// Pastas com os nomes do guia §7, a partir de `base`.
     pub fn nova(base: impl Into<PathBuf>) -> Self {
+        let base: PathBuf = base.into();
         Self {
-            base: base.into(),
-            musicas: "Musicas".to_string(),
-            vinhetas: "Vinhetas".to_string(),
-            comerciais: "Comerciais".to_string(),
-            trilhas: "Trilhas".to_string(),
-            hora_certa: "HoraCerta".to_string(),
-            textos: "Textos".to_string(),
-            emergencia: "Emergencia".to_string(),
+            musicas: base.join("Musicas"),
+            vinhetas: base.join("Vinhetas"),
+            comerciais: base.join("Comerciais"),
+            trilhas: base.join("Trilhas"),
+            hora_certa: base.join("HoraCerta"),
+            textos: base.join("Textos"),
+            emergencia: base.join("Emergencia"),
+            base,
         }
     }
 
-    /// Caminho completo de uma pasta registada.
+    /// Caminho completo de uma pasta registada, pelo **nome** da pasta
+    /// dentro de `base` (ex.: `"Musicas_FM"`, `"Vinhetas/Verao"`).
+    /// É o que a grade usa: o nome da pasta no `BLOCO` resolve-se
+    /// sempre dentro da pasta base, tal como o código personalizado
+    /// resolve a sua pasta.
     pub fn caminho(&self, pasta: &str) -> PathBuf {
         self.base.join(pasta)
+    }
+
+    /// Pastas a partir do conteúdo de um `pastas.json` (AU-A9).
+    ///
+    /// O formato é o do Gestor: uma lista de objetos com `tipo`
+    /// (`"musica"`, `"vinheta"`, `"comercial"`, `"trilha"`,
+    /// `"hora_certa"`, `"texto"`, `"emergencia"`) e `caminho`
+    /// (absoluto, ou relativo à pasta base). Os tipos que o ficheiro
+    /// **não** traz ficam com o nome fixo do guia §7
+    /// ([`Pastas::nova`]); tipos desconhecidos são ignorados; se o
+    /// mesmo tipo aparecer duas vezes, vale a última entrada.
+    /// Um JSON que não seja uma lista de objetos é erro.
+    pub fn de_json(base: impl Into<PathBuf>, json: &str) -> Result<Self, String> {
+        let base: PathBuf = base.into();
+        let mut pastas = Self::nova(base.clone());
+        let valor: serde_json::Value = serde_json::from_str(json)
+            .map_err(|e| format!("pastas.json inválido: {e}"))?;
+        let lista = valor
+            .as_array()
+            .ok_or_else(|| "pastas.json inválido: esperado uma lista de pastas.".to_string())?;
+        for entrada in lista {
+            let Some(tipo) = entrada.get("tipo").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            let Some(caminho) = entrada.get("caminho").and_then(|c| c.as_str()) else {
+                continue;
+            };
+            let caminho = caminho.trim();
+            if caminho.is_empty() {
+                continue;
+            }
+            let caminho_absoluto = {
+                let p = PathBuf::from(caminho);
+                if p.is_absolute() {
+                    p
+                } else {
+                    base.join(p)
+                }
+            };
+            match tipo.trim().to_ascii_lowercase().as_str() {
+                "musica" => pastas.musicas = caminho_absoluto,
+                "vinheta" => pastas.vinhetas = caminho_absoluto,
+                "comercial" => pastas.comerciais = caminho_absoluto,
+                "trilha" => pastas.trilhas = caminho_absoluto,
+                "hora_certa" => pastas.hora_certa = caminho_absoluto,
+                "texto" => pastas.textos = caminho_absoluto,
+                "emergencia" => pastas.emergencia = caminho_absoluto,
+                _ => {}
+            }
+        }
+        Ok(pastas)
+    }
+
+    /// Lê `pastas.json` na pasta base ([`Pastas::de_json`]).
+    /// Ficheiro em falta → `Err` (a aplicação usa então
+    /// [`Pastas::nova`] com os nomes fixos).
+    pub fn carregar_de_ficheiro(base: impl Into<PathBuf>) -> Result<Self, String> {
+        let base: PathBuf = base.into();
+        let caminho = base.join("pastas.json");
+        let texto = std::fs::read_to_string(&caminho)
+            .map_err(|e| format!("Não foi possível ler {}: {e}", caminho.display()))?;
+        Self::de_json(base, &texto)
     }
 }
 
@@ -139,6 +213,11 @@ pub struct Resolver<'a> {
     ficheiros: &'a dyn FileStore,
     semente: u64,
     contador: u64,
+    /// Contadores do sorteio sequencial por pasta (grade com
+    /// `REGRA=sequencial`): a próxima música de cada pasta, em ciclo
+    /// por ordem alfabética — sem isto, a grade sequencial tocava
+    /// sempre o primeiro ficheiro.
+    sequencial: std::collections::HashMap<PathBuf, usize>,
     /// Cadastro de ficheiros (tipo, código, validade), quando a
     /// aplicação o carrega de `registos.json`. `None` = sem
     /// verificação de validade.
@@ -166,6 +245,7 @@ impl<'a> Resolver<'a> {
             ficheiros,
             semente,
             contador: 0,
+            sequencial: std::collections::HashMap::new(),
             registros: None,
             agora: None,
             motivo_salto: None,
@@ -233,10 +313,14 @@ impl<'a> Resolver<'a> {
         self.motivo_salto = None;
         let resultado = match kind {
             MapItemKind::Vinheta | MapItemKind::VinhetaHoraCerta => self
-                .sortear_audio(&self.pastas.caminho(&self.pastas.vinhetas.clone()), None)
+                .sortear_audio(&self.pastas.vinhetas.clone(), None)
                 .map(Resolucao::Audio),
             MapItemKind::HoraCerta => {
-                let pasta = self.pastas.caminho(&self.pastas.hora_certa.clone());
+                // A hora certa usa prefixo de hora (`HHMM`, depois
+                // `HH`) — não é um código, por isso o prefixo casa
+                // sem delimitador (AU-M8 não se aplica aqui: `0600`
+                // tem de casar com `0600.mp3` e `0615` com `06`).
+                let pasta = self.pastas.hora_certa.clone();
                 let prefixo_hhmm = format!("{hora:02}{minuto:02}");
                 let prefixo_hh = format!("{hora:02}");
                 self.primeiro_audio(&pasta, Some(&prefixo_hhmm))
@@ -244,23 +328,33 @@ impl<'a> Resolver<'a> {
                     .map(Resolucao::Audio)
             }
             MapItemKind::Comercial(codigo) => {
-                let pasta = self.pastas.caminho(&self.pastas.comerciais.clone());
+                let pasta = self.pastas.comerciais.clone();
                 self.por_codigo_numerico(&pasta, codigo)
                     .map(Resolucao::Audio)
             }
             MapItemKind::Musica(codigo) => {
-                let pasta = self.pastas.caminho(&self.pastas.musicas.clone());
-                self.primeiro_audio(&pasta, Some(codigo))
+                // AU-B9: `MUS:` resolve com zeros à esquerda como os
+                // comerciais (`1234` → `001234 …`). AU-B5: se a pasta
+                // `Musicas` não tiver o ficheiro, tenta-se a
+                // `Musicas_FM` (e vice-versa, quando a pasta registada
+                // é a `Musicas_FM`).
+                let pasta = self.pastas.musicas.clone();
+                self.por_codigo_numerico(&pasta, codigo)
+                    .or_else(|| {
+                        self.pasta_musicas_alternativa()
+                            .and_then(|alt| self.por_codigo_numerico(&alt, codigo))
+                    })
                     .map(Resolucao::Audio)
             }
             MapItemKind::Trilha(codigo) => {
-                let pasta = self.pastas.caminho(&self.pastas.trilhas.clone());
-                self.primeiro_audio(&pasta, Some(codigo))
+                let pasta = self.pastas.trilhas.clone();
+                self.primeiro_audio_delimitado(&pasta, Some(codigo))
                     .map(Resolucao::Audio)
             }
             MapItemKind::Texto(codigo) => {
-                let pasta = self.pastas.caminho(&self.pastas.textos.clone());
-                self.primeiro_ficheiro(&pasta, Some(codigo))
+                // AU-B9: `TEXTO:` só aceita `.txt`/`.rtf`.
+                let pasta = self.pastas.textos.clone();
+                self.primeiro_texto(&pasta, Some(codigo))
                     .map(Resolucao::Texto)
             }
             MapItemKind::Personalizado { codigo } => self.resolver_personalizado(codigo),
@@ -272,6 +366,74 @@ impl<'a> Resolver<'a> {
             self.motivo_salto = None;
         }
         resultado
+    }
+
+    /// A pasta de músicas alternativa (AU-B5): quando a pasta
+    /// registada é `Musicas`, a alternativa é a irmã `Musicas_FM`;
+    /// quando é `Musicas_FM`, a alternativa é `Musicas`. Noutros
+    /// nomes, não há alternativa.
+    fn pasta_musicas_alternativa(&self) -> Option<PathBuf> {
+        let nome = self.pastas.musicas.file_name()?.to_str()?;
+        let alternativa = match nome {
+            "Musicas" => "Musicas_FM",
+            "Musicas_FM" => "Musicas",
+            _ => return None,
+        };
+        Some(self.pastas.musicas.with_file_name(alternativa))
+    }
+
+    /// Caminho completo de uma pasta pelo **nome** dentro da pasta
+    /// base (ex.: a pasta de um bloco da grade, `"Musicas_FM"`).
+    /// É o que o agendador usa para resolver a pasta do bloco.
+    pub fn caminho_pasta(&self, nome: &str) -> PathBuf {
+        self.pastas.caminho(nome)
+    }
+
+    /// Sorteia um ficheiro de áudio da `pasta` (para a grade com
+    /// `REGRA=sorteio`). O sorteio é determinístico (semente +
+    /// contador) e só considera ficheiros válidos.
+    pub fn sortear_musica(&mut self, pasta: &Path) -> Option<PathBuf> {
+        self.sortear_audio(pasta, None)
+    }
+
+    /// Próxima música da `pasta` por ordem alfabética, em ciclo
+    /// (para a grade com `REGRA=sequencial`). O contador é por pasta
+    /// e sobrevive entre chamadas, por isso a grade sequencial não
+    /// repete sempre o primeiro ficheiro.
+    pub fn proxima_musica_sequencial(&mut self, pasta: &Path) -> Option<PathBuf> {
+        let ficheiros = self.filtrar_validos(pasta, self.audios_na_pasta(pasta, None));
+        if ficheiros.is_empty() {
+            return None;
+        }
+        let idx = self.sequencial.entry(pasta.to_path_buf()).or_insert(0);
+        let escolhido = ficheiros[*idx % ficheiros.len()].clone();
+        *idx += 1;
+        Some(pasta.join(escolhido))
+    }
+
+    /// Repõe o contador sequencial de uma pasta (NF-A2): a aplicação
+    /// carrega-o do ficheiro persistente (`playit-sequencial.json`)
+    /// antes de criar o resolvedor, para a sequência continuar de
+    /// onde parou na carga/reposição anterior em vez de recomeçar.
+    pub fn definir_sequencial(&mut self, pasta: &Path, indice: usize) {
+        self.sequencial.insert(pasta.to_path_buf(), indice);
+    }
+
+    /// Foto atual dos contadores sequenciais por pasta (NF-A2): a
+    /// aplicação guarda-a no ficheiro persistente depois de cada
+    /// carga/reposição da grade.
+    pub fn sequencial_atual(&self) -> std::collections::HashMap<PathBuf, usize> {
+        self.sequencial.clone()
+    }
+
+    /// Ficheiros de áudio da `pasta`, por ordem alfabética (para a
+    /// grade com `REGRA=sem_repetir_*`: o agendador escolhe entre
+    /// eles evitando os recentes).
+    pub fn musicas_na_pasta(&self, pasta: &Path) -> Vec<PathBuf> {
+        self.audios_na_pasta(pasta, None)
+            .into_iter()
+            .map(|nome| pasta.join(nome))
+            .collect()
     }
 
     /// Resolve um código personalizado (ex.: `VHTV`, `VHTVP1`) a
@@ -305,7 +467,9 @@ impl<'a> Resolver<'a> {
     }
 
     /// Ficheiros de áudio da `pasta` (ordem alfabética), opcionalmente
-    /// só os que começam por `prefixo`.
+    /// só os que começam por `prefixo` (prefixo simples, sem
+    /// delimitador — só a hora certa o usa; os códigos usam
+    /// [`Resolver::audios_na_pasta_delimitado`]).
     fn audios_na_pasta(&self, pasta: &Path, prefixo: Option<&str>) -> Vec<String> {
         self.ficheiros
             .listar(pasta)
@@ -313,6 +477,23 @@ impl<'a> Resolver<'a> {
             .filter(|nome| e_audio(nome))
             .filter(|nome| match prefixo {
                 Some(p) => nome.starts_with(p),
+                None => true,
+            })
+            .collect()
+    }
+
+    /// Ficheiros de áudio da `pasta` cujo nome começa por `prefixo`
+    /// **seguido de um delimitador** (AU-M8): o código `55` casa com
+    /// `0055 - Cliente.mp3` e com `55.mp3`, mas **não** com
+    /// `00551 - Cliente.mp3` nem com `550 - …`. Delimitadores: espaço,
+    /// `-`, `_`, `.`, `(` e `[`. Sem prefixo, devolve todos.
+    fn audios_na_pasta_delimitado(&self, pasta: &Path, prefixo: Option<&str>) -> Vec<String> {
+        self.ficheiros
+            .listar(pasta)
+            .into_iter()
+            .filter(|nome| e_audio(nome))
+            .filter(|nome| match prefixo {
+                Some(p) => casa_com_prefixo(nome, p),
                 None => true,
             })
             .collect()
@@ -329,15 +510,34 @@ impl<'a> Resolver<'a> {
             .map(|nome| pasta.join(nome))
     }
 
-    /// Primeiro ficheiro qualquer da pasta (para textos).
-    /// Ficheiros registados fora da validade são ignorados.
-    fn primeiro_ficheiro(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
+    /// Como [`Resolver::primeiro_audio`], mas o prefixo tem de ser
+    /// seguido de um delimitador (AU-M8) — é o que os códigos
+    /// (`55`, `MUS:1234`, `TRILHA:01`) usam.
+    fn primeiro_audio_delimitado(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
+        let nomes = self.audios_na_pasta_delimitado(pasta, prefixo);
+        self.filtrar_validos(pasta, nomes)
+            .into_iter()
+            .next()
+            .map(|nome| pasta.join(nome))
+    }
+
+    /// Primeiro ficheiro de texto da pasta (alfabético), com o prefixo
+    /// dado. Só `.txt`/`.rtf` (AU-B9): um `02.mp3` na pasta de textos
+    /// não é texto ao vivo.
+    fn primeiro_texto(&mut self, pasta: &Path, prefixo: Option<&str>) -> Option<PathBuf> {
         let nomes: Vec<String> = self
             .ficheiros
             .listar(pasta)
             .into_iter()
+            .filter(|nome| {
+                Path::new(nome)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| matches!(e.to_ascii_lowercase().as_str(), "txt" | "rtf"))
+                    .unwrap_or(false)
+            })
             .filter(|nome| match prefixo {
-                Some(p) => nome.starts_with(p),
+                Some(p) => casa_com_prefixo(nome, p),
                 None => true,
             })
             .collect();
@@ -364,21 +564,38 @@ impl<'a> Resolver<'a> {
 
     /// Comercial por código numérico: o nome começa pelo código com
     /// zeros à esquerda (`"55"` → `"0055 …"`) ou pelo código tal como
-    /// está (`"55 …"`).
+    /// está (`"55 …"`). Em ambos os casos, o código tem de ser seguido
+    /// de um delimitador (AU-M8): `"55"` não casa com `"00551 …"` nem
+    /// com `"550 …"`.
     fn por_codigo_numerico(&mut self, pasta: &Path, codigo: &str) -> Option<PathBuf> {
         let com_zeros = format!("{:0>4}", codigo);
-        self.primeiro_audio(pasta, Some(&com_zeros))
-            .or_else(|| self.primeiro_audio(pasta, Some(codigo)))
+        self.primeiro_audio_delimitado(pasta, Some(&com_zeros))
+            .or_else(|| self.primeiro_audio_delimitado(pasta, Some(codigo)))
     }
 
     /// Ficheiros de áudio da fila de emergência, por ordem
     /// alfabética (o motor percorre-os em ciclo).
     pub fn ficheiros_emergencia(&self) -> Vec<PathBuf> {
-        let pasta = self.pastas.caminho(&self.pastas.emergencia.clone());
+        let pasta = self.pastas.emergencia.clone();
         self.audios_na_pasta(&pasta, None)
             .into_iter()
             .map(|nome| pasta.join(nome))
             .collect()
+    }
+}
+
+/// `true` se `nome` começar por `prefixo` e o carácter seguinte (se
+/// houver) for um delimitador (espaço, `-`, `_`, `.`, `(` ou `[`) —
+/// ou se o nome for exactamente o prefixo (AU-M8). Sem isto, o código
+/// `55` casava com `00551 - Cliente.mp3` e com `550 - …`, e o spot
+/// errado ia ao ar.
+pub fn casa_com_prefixo(nome: &str, prefixo: &str) -> bool {
+    if !nome.starts_with(prefixo) {
+        return false;
+    }
+    match nome[prefixo.len()..].chars().next() {
+        None => true,
+        Some(c) => matches!(c, ' ' | '-' | '_' | '.' | '(' | '['),
     }
 }
 

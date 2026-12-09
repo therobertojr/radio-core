@@ -83,6 +83,40 @@ impl PlayLog {
         self.entries.is_empty()
     }
 
+    /// Cabeçalho do CSV do log (A3: o Play It! grava o log diário
+    /// em disco por append — cabeçalho uma vez, uma linha por entrada).
+    pub fn cabecalho_csv() -> &'static str {
+        "started_at,ended_at,track_code,title_snapshot,artist_snapshot,\
+         sha256_snapshot,item_type,origin,operator,aired,cut_reason\n"
+    }
+
+    /// Uma entrada do log como linha CSV (RFC 4180), com `\n` final
+    /// (A3: append diário no Play It! — a mesma linha que `to_csv`
+    /// escreve).
+    pub fn linha_csv(entry: &PlayLogEntry) -> String {
+        let row = [
+            entry.started_at.clone(),
+            entry.ended_at.clone().unwrap_or_default(),
+            entry.track_code.clone().unwrap_or_default(),
+            entry.title_snapshot.clone(),
+            entry.artist_snapshot.clone(),
+            entry.sha256_snapshot.clone().unwrap_or_default(),
+            entry.item_type.clone(),
+            entry.origin.as_str().to_string(),
+            entry.operator.clone(),
+            if entry.aired {
+                "true".into()
+            } else {
+                "false".into()
+            },
+            entry.cut_reason.clone().unwrap_or_default(),
+        ];
+        let escaped: Vec<String> = row.iter().map(|v| csv_escape(v)).collect();
+        let mut linha = escaped.join(",");
+        linha.push('\n');
+        linha
+    }
+
     /// Exporta o log em CSV (RFC 4180), com cabeçalho.
     ///
     /// Colunas: `started_at,ended_at,track_code,title_snapshot,
@@ -91,31 +125,9 @@ impl PlayLog {
     /// escapados com aspas duplas.
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
-        out.push_str(
-            "started_at,ended_at,track_code,title_snapshot,artist_snapshot,\
-             sha256_snapshot,item_type,origin,operator,aired,cut_reason\n",
-        );
+        out.push_str(Self::cabecalho_csv());
         for e in &self.entries {
-            let row = [
-                e.started_at.clone(),
-                e.ended_at.clone().unwrap_or_default(),
-                e.track_code.clone().unwrap_or_default(),
-                e.title_snapshot.clone(),
-                e.artist_snapshot.clone(),
-                e.sha256_snapshot.clone().unwrap_or_default(),
-                e.item_type.clone(),
-                e.origin.as_str().to_string(),
-                e.operator.clone(),
-                if e.aired {
-                    "true".into()
-                } else {
-                    "false".into()
-                },
-                e.cut_reason.clone().unwrap_or_default(),
-            ];
-            let escaped: Vec<String> = row.iter().map(|v| csv_escape(v)).collect();
-            out.push_str(&escaped.join(","));
-            out.push('\n');
+            out.push_str(&Self::linha_csv(e));
         }
         out
     }
