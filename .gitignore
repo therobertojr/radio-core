@@ -7,6 +7,11 @@
 .DS_Store
 Thumbs.db
 
+# Áudio de teste local — nunca versionar (3 WAV, 1,1 MB): os testes
+# de decodificação usam estes ficheiros a partir do disco, mas não
+# pertencem ao repositório (um `git add .` não os pode apanhar).
+fixtures/audio/
+
 # NOTA: o Cargo.lock DESTE crate é versionado de propósito (ver README.md,
 # “Cargo.lock”). Não o ignorar: é ele que fixa as versões exatas das
 # dependências para builds reprodutíveis nos dois SOs.

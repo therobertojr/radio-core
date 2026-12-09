@@ -28,6 +28,7 @@
 //! | [`play_log`] | Log de execução — a fonte da verdade do que foi ao ar |
 //! | [`ecad`] | Validação de registos ECAD (exportador `.exp` por confirmar) |
 //! | [`audio`] | **Esqueleto**: traits `AudioSink` e `Clock` (motor de áudio é o Prompt 2) |
+//! | [`cue`] | Pré-escuta (CUE): ouvir um ficheiro sem ir ao ar, canal separado do playout |
 //! | [`decode`] | Decodificação de ficheiros de áudio para PCM (Symphonia primeiro; Opus/WMA pedem fallback externo) |
 //! | [`resolver`] | Resolução código → ficheiro nas pastas registadas |
 //! | [`registro_ficheiros`] | Cadastro de ficheiros: tipo, código único e validade |
@@ -39,10 +40,14 @@
 
 pub mod agendador;
 pub mod audio;
+pub mod clientes;
 pub mod codigos;
+pub mod contratos;
+pub mod cue;
 pub mod decode;
 pub mod ecad;
 pub mod engine;
+pub mod etiquetas;
 pub mod ffmpeg;
 pub mod map_parser;
 pub mod operadores;
@@ -63,12 +68,14 @@ pub use codigos::{
     validar_codigo, CodigoPersonalizado, ModoResolucao, RegistroCodigos, TipoCodigo,
     CODIGOS_RESERVADOS, TAMANHO_MAXIMO_CODIGO,
 };
+pub use cue::{aviso_pre_escuta, ConfigPreEscuta, EstadoPreEscuta, PreEscuta};
 pub use decode::{decode_file, precisa_fallback_externo, DecodeError, DecodedAudio};
 pub use ecad::{to_exp_line, validate_ecad_record, EcadRecord};
 pub use engine::{
     tipo_nome, Decodificador, DecodificadorSymphonia, EngineConfig, EstadoMotor, ItemResolvido,
     PlayoutEngine, RegrasMistura, ResumoItem,
 };
+pub use etiquetas::{ler_etiquetas, EtiquetasAudio};
 pub use map_parser::{
     format_grade, format_map, map_to_json, parse_grade, parse_grade_blocks,
     parse_grade_com_registro, parse_map, parse_map_com_registro, ComentarioMapa, Grade, GradeBlock,

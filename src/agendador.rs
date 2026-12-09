@@ -1,6 +1,6 @@
 //! Agendador por relógio (0.6 — AU-C5, AU-C6).
 //!
-//! A semântica decidida está em `decisoes-playlist-analise.md` §3
+//! A semântica decidida está na análise dos sistemas de referência §3
 //! (decisões D2):
 //!
 //! - **FIXO** corta o item atual com fade-out no segundo exato e

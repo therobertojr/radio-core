@@ -209,8 +209,8 @@ impl Schedule {
 
     /// O bloco noturno do dia (fim ≤ início), se houver — a grade só
     /// tem um, por construção. A aplicação só troca para a agenda do
-    /// dia seguinte depois de ele terminar (ver
-    /// `decisoes-playlist-analise.md` §3).
+    /// dia seguinte depois de ele terminar (ver a análise dos
+    /// sistemas de referência §3).
     pub fn bloco_noturno(&self) -> Option<&Block> {
         self.blocks.iter().find(|b| b.atravessa_meia_noite())
     }
@@ -240,4 +240,303 @@ impl Schedule {
             blocks,
         }
     }
+}
+
+// ─── Bloqueios de repetição (P0-10, G3) ─────────────────────────────
+// A validação AVISA, não impede: quando um dia de programação é
+// carregado, a quebra de uma regra é assinalada com um triângulo
+// colorido sobre o áudio e uma mensagem ao passar o rato — o
+// bloqueio não impede que a música seja adicionada, serve para
+// orientar o programador. É o oposto do filtro do motor
+// (`engine.rs`: histórico dos últimos 20 ficheiros), que impõe a
+// não-repetição silenciosamente ao sortear. Os dois mecanismos
+// medem coisas diferentes: o motor conta ficheiros recentes (os
+// últimos 20, sem relógio) e a validação mede minutos entre
+// veiculações — por isso os valores por omissão aqui vêm das regras
+// da grade (`sem_repetir_2h` / `sem_repetir_artista_1h`), não do
+// histórico do motor.
+
+/// Bloqueios de repetição configuráveis (P0-10, G3).
+///
+/// Dois níveis, como na referência: o bloqueio **padrão** (a mesma
+/// música) e os bloqueios **específicos** (o mesmo artista — em v1 só
+/// artista; bloqueios por lista ou por mídia individual ficam para o
+/// P1). Os valores por omissão são os das regras da grade que já
+/// existem (`sem_repetir_2h` = 120 min, `sem_repetir_artista_1h` =
+/// 60 min — ver `GradeRule` em `map_parser.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BloqueiosRepeticao {
+    /// Minutos mínimos antes de a mesma música voltar a ser
+    /// programada (bloqueio padrão). Por omissão 120.
+    #[serde(default = "bloqueio_padrao_musica_min")]
+    pub mesma_musica_min: u32,
+    /// Minutos mínimos antes de o mesmo artista voltar a ser
+    /// programado (bloqueio específico). Por omissão 60.
+    #[serde(default = "bloqueio_padrao_artista_min")]
+    pub mesmo_artista_min: u32,
+}
+
+/// Valor por omissão de [`BloqueiosRepeticao::mesma_musica_min`]:
+/// 120 min (a regra `sem_repetir_2h` da grade).
+pub fn bloqueio_padrao_musica_min() -> u32 {
+    120
+}
+
+/// Valor por omissão de [`BloqueiosRepeticao::mesmo_artista_min`]:
+/// 60 min (a regra `sem_repetir_artista_1h` da grade).
+pub fn bloqueio_padrao_artista_min() -> u32 {
+    60
+}
+
+impl Default for BloqueiosRepeticao {
+    fn default() -> Self {
+        Self {
+            mesma_musica_min: bloqueio_padrao_musica_min(),
+            mesmo_artista_min: bloqueio_padrao_artista_min(),
+        }
+    }
+}
+
+/// Cor do triângulo de aviso da validação (o código visual da
+/// referência, G3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CorAviso {
+    /// Bloqueio específico quebrado (mesmo artista).
+    Amarelo,
+    /// Bloqueio padrão quebrado (mesma música).
+    Vermelho,
+    /// Código sem pasta/ficheiro.
+    Branco,
+    /// Impossível sortear sem quebrar (poucos ficheiros no bloco).
+    Azul,
+}
+
+impl CorAviso {
+    /// Nome curto e estável (`"amarelo"`, `"vermelho"`, ...).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Amarelo => "amarelo",
+            Self::Vermelho => "vermelho",
+            Self::Branco => "branco",
+            Self::Azul => "azul",
+        }
+    }
+}
+
+/// Um item resolvido da grade/mapa do dia, para validar bloqueios.
+///
+/// É o que a aplicação passa ao validador: a lista concreta do dia
+/// (título/artista/hora). Nos itens fixos do mapa o título/artista
+/// vem do ficheiro resolvido; nos sorteios da grade, da simulação do
+/// dia (P1, "Pré-visualizar dia") — sem a lista resolvida não há
+/// repetição que validar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemGradeValidacao {
+    /// Título do item (nome do ficheiro ou do cadastro), para
+    /// comparar repetições da mesma música.
+    pub titulo: String,
+    /// Artista (ID3), quando conhecido. `None` = sem metadados — e
+    /// nesse caso não há verificação de artista (o núcleo, em v1,
+    /// não tem metadados de artista: ver `engine.rs`).
+    pub artista: Option<String>,
+    /// Minuto de agenda (minutos desde as 00:00 do dia da grade,
+    /// podendo passar de 1440 na madrugada).
+    pub minuto_agenda: u32,
+    /// Código do mapa (`"55"`, `"MUS:1234"`, …), quando o item vem
+    /// de um código. `None` nos sorteios da grade.
+    pub codigo: Option<String>,
+    /// `false` = o código não tem pasta nem ficheiro (triângulo
+    /// branco). Só vale com `codigo`: um sorteio sem ficheiro é
+    /// outra situação (o motor salta-o) e não é assinalado aqui.
+    pub tem_ficheiro: bool,
+}
+
+/// Um aviso de bloqueio/repetição, com a cor do triângulo e a
+/// mensagem a mostrar ao passar o rato.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvisoBloqueio {
+    /// Cor do triângulo (amarelo/vermelho/branco/azul).
+    pub cor: CorAviso,
+    /// Mensagem ao passar o rato (pt-BR).
+    pub mensagem: String,
+    /// Minuto de agenda do item assinalado.
+    pub minuto_agenda: u32,
+    /// Título do item assinalado.
+    pub titulo: String,
+}
+
+/// "HH:MM" de um minuto de agenda; na madrugada do dia seguinte
+/// (≥ 1440) acrescenta " (dia seguinte)".
+fn formatar_minuto_agenda(minuto_agenda: u32) -> String {
+    let hora = (minuto_agenda % 1440) / 60;
+    let minuto = minuto_agenda % 60;
+    if minuto_agenda >= 1440 {
+        format!("{hora:02}:{minuto:02} (dia seguinte)")
+    } else {
+        format!("{hora:02}:{minuto:02}")
+    }
+}
+
+/// Normaliza um título/artista para comparar repetições
+/// (maiúsculas/minúsculas e espaços nas pontas não contam). Título
+/// vazio não é comparável — dois itens sem título não são "a mesma
+/// música".
+fn normalizar_para_comparar(texto: &str) -> String {
+    texto.trim().to_ascii_lowercase()
+}
+
+/// Valida repetições numa lista de itens resolvidos do dia contra os
+/// bloqueios configuráveis (P0-10, G3).
+///
+/// Devolve um aviso por item e por regra quebrada, por ordem de hora:
+/// **vermelho** quando a mesma música volta dentro de
+/// `mesma_musica_min` (bloqueio padrão); **amarelo** quando o mesmo
+/// artista volta dentro de `mesmo_artista_min` (bloqueio específico)
+/// — se o item já é vermelho, o amarelo não se repete, porque a
+/// mesma música é do mesmo artista; **branco** quando o código não
+/// tem pasta nem ficheiro. A validação AVISA, não impede: quem chama
+/// decide o que fazer com os avisos (mostrá-los com triângulos, sem
+/// bloquear a gravação).
+pub fn validar_bloqueios(
+    itens: &[ItemGradeValidacao],
+    bloqueios: &BloqueiosRepeticao,
+) -> Vec<AvisoBloqueio> {
+    let mut ordenados: Vec<&ItemGradeValidacao> = itens.iter().collect();
+    ordenados.sort_by_key(|i| i.minuto_agenda);
+    let mut avisos: Vec<AvisoBloqueio> = Vec::new();
+    for (idx, item) in ordenados.iter().enumerate() {
+        let hora = formatar_minuto_agenda(item.minuto_agenda);
+        if item.codigo.is_some() && !item.tem_ficheiro {
+            avisos.push(AvisoBloqueio {
+                cor: CorAviso::Branco,
+                mensagem: format!(
+                    "O código {} não está associado a nenhum conteúdo (sem pasta nem ficheiro) — o item vai ser saltado no ar.",
+                    item.codigo.as_deref().unwrap_or("?")
+                ),
+                minuto_agenda: item.minuto_agenda,
+                titulo: item.titulo.clone(),
+            });
+        }
+        let titulo = normalizar_para_comparar(&item.titulo);
+        if titulo.is_empty() {
+            continue;
+        }
+        let mut vermelho = false;
+        for anterior in &ordenados[..idx] {
+            let delta = item.minuto_agenda.saturating_sub(anterior.minuto_agenda);
+            if delta < bloqueios.mesma_musica_min
+                && normalizar_para_comparar(&anterior.titulo) == titulo
+            {
+                avisos.push(AvisoBloqueio {
+                    cor: CorAviso::Vermelho,
+                    mensagem: format!(
+                        "A mesma música (\"{}\") volta às {hora}, só {delta} min depois — o bloqueio padrão é de {} min.",
+                        item.titulo, bloqueios.mesma_musica_min
+                    ),
+                    minuto_agenda: item.minuto_agenda,
+                    titulo: item.titulo.clone(),
+                });
+                vermelho = true;
+                break;
+            }
+        }
+        if vermelho {
+            continue;
+        }
+        let artista = item.artista.as_deref().map(normalizar_para_comparar);
+        let Some(artista) = artista.filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        for anterior in &ordenados[..idx] {
+            let delta = item.minuto_agenda.saturating_sub(anterior.minuto_agenda);
+            let artista_anterior = anterior
+                .artista
+                .as_deref()
+                .map(normalizar_para_comparar)
+                .unwrap_or_default();
+            if delta < bloqueios.mesmo_artista_min && artista_anterior == artista {
+                avisos.push(AvisoBloqueio {
+                    cor: CorAviso::Amarelo,
+                    mensagem: format!(
+                        "O mesmo artista ({}) volta às {hora}, só {delta} min depois — o bloqueio específico é de {} min.",
+                        item.artista.as_deref().unwrap_or("?"),
+                        bloqueios.mesmo_artista_min
+                    ),
+                    minuto_agenda: item.minuto_agenda,
+                    titulo: item.titulo.clone(),
+                });
+                break;
+            }
+        }
+    }
+    avisos
+}
+
+/// Um bloco da grade para validar se é possível preenchê-lo sem
+/// quebrar os bloqueios (triângulo azul).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlocoParaValidacao {
+    /// Nome a mostrar ao operador (ex.: `"Manhã"`).
+    pub nome: String,
+    /// Início do bloco, em minutos de agenda.
+    pub inicio_agenda: u32,
+    /// Fim do bloco, em minutos de agenda.
+    pub fim_agenda: u32,
+    /// Nº de ficheiros distintos na pasta do bloco.
+    pub ficheiros_disponiveis: usize,
+    /// Duração média de uma música, em minutos — estimativa para
+    /// contar as posições a preencher (3 por omissão nos testes).
+    pub duracao_media_musica_min: u32,
+    /// `true` quando a regra do bloco proíbe repetições
+    /// (`sem_repetir_2h` / `sem_repetir_artista_1h`).
+    pub exige_sem_repetir: bool,
+}
+
+/// Valida se um bloco pode ser preenchido sem quebrar os bloqueios
+/// (P0-10, G3 — triângulo azul).
+///
+/// Conta as posições a preencher (duração do bloco / duração média
+/// de uma música, por cima) e compara com os ficheiros distintos da
+/// pasta: se faltam ficheiros para preencher o bloco sem repetir,
+/// é impossível sortear sem quebrar — devolve o aviso azul. Sem
+/// ficheiros nenhuns (`ficheiros_disponiveis == 0`) devolve `None`:
+/// isso é código sem ficheiro (triângulo branco), não impossibilidade
+/// de sorteio. Sem regra de não-repetição, também `None`.
+pub fn validar_bloco_pode_quebrar(bloco: &BlocoParaValidacao) -> Option<AvisoBloqueio> {
+    if !bloco.exige_sem_repetir || bloco.ficheiros_disponiveis == 0 {
+        return None;
+    }
+    let duracao = bloco.fim_agenda.saturating_sub(bloco.inicio_agenda);
+    let media = bloco.duracao_media_musica_min.max(1);
+    let posicoes = duracao.div_ceil(media);
+    if posicoes as usize > bloco.ficheiros_disponiveis {
+        Some(AvisoBloqueio {
+            cor: CorAviso::Azul,
+            mensagem: format!(
+                "Bloco {} ({}–{}): só {} ficheiros distintos para ~{posicoes} posições — impossível preencher sem repetir (a grade exige não repetir).",
+                bloco.nome,
+                formatar_minuto_agenda(bloco.inicio_agenda),
+                formatar_minuto_agenda(bloco.fim_agenda),
+                bloco.ficheiros_disponiveis
+            ),
+            minuto_agenda: bloco.inicio_agenda,
+            titulo: bloco.nome.clone(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Validação completa do dia: repetições nos itens resolvidos +
+/// blocos impossíveis de preencher sem quebrar. Os avisos vêm por
+/// ordem de hora (os azuis, de bloco, na hora de início do bloco).
+pub fn validar_grade_dia(
+    itens: &[ItemGradeValidacao],
+    blocos: &[BlocoParaValidacao],
+    bloqueios: &BloqueiosRepeticao,
+) -> Vec<AvisoBloqueio> {
+    let mut avisos = validar_bloqueios(itens, bloqueios);
+    avisos.extend(blocos.iter().filter_map(validar_bloco_pode_quebrar));
+    avisos.sort_by_key(|a| a.minuto_agenda);
+    avisos
 }

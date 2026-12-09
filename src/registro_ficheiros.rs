@@ -50,6 +50,12 @@
 //! (ver [`FicheiroRegistado::a_partir_de_sidecar`]) — os sidecars
 //! antigos, sem tipo nem validade, continuam a ler: o tipo é
 //! inferido da pasta e a validade fica vazia (veicula sempre).
+//! **As etiquetas (`titulo`/`artista`) de um sidecar nunca são de
+//! confiança** (D1-N1, 2.ª ronda): um sidecar forjado na partilha
+//! podia poluir o log com título/artista inventados. Quem importa
+//! um sidecar lê as etiquetas do ficheiro real (ver
+//! [`crate::etiquetas::ler_etiquetas`] + `com_etiquetas`) — o
+//! sidecar só traz tipo, código e validade.
 
 use crate::audio::{epoch_de_iso8601, iso8601_de_epoch};
 use crate::codigos::{validar_codigo, CODIGOS_RESERVADOS, TAMANHO_MAXIMO_CODIGO};
@@ -205,6 +211,19 @@ pub struct FicheiroRegistado {
     /// pasta, por sorteio — ex.: uma vinheta avulsa).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codigo: Option<String>,
+    /// Título lido das etiquetas (ID3) no momento do registo (H12,
+    /// metade artista). Metadado declarativo: pode estar errado ou
+    /// vazio; guarda-se para o relatório, sem nunca inventar um
+    /// título a partir do nome do ficheiro. `None` = sem etiqueta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titulo: Option<String>,
+    /// Artista lido das etiquetas (ID3) no momento do registo (H12,
+    /// metade artista): é ele que alimenta o `artist_snapshot` do
+    /// log de execução (ver `snapshot_para` no motor). `None` = sem
+    /// etiqueta (ficheiro sem ID3 ou formato sem etiquetas — o
+    /// registo funciona na mesma, com o artista vazio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artista: Option<String>,
     /// SHA-256 do ficheiro no registo (hash de auditoria).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
@@ -268,6 +287,8 @@ impl FicheiroRegistado {
             nome,
             tipo,
             codigo,
+            titulo: None,
+            artista: None,
             sha256,
             md5,
             duracao_ms,
@@ -275,6 +296,15 @@ impl FicheiroRegistado {
             valido_de,
             valido_ate,
         })
+    }
+
+    /// Guarda as etiquetas (título/artista) lidas no momento do
+    /// registo (H12, metade artista): best-effort — etiquetas
+    /// vazias deixam os campos a `None` e o registo segue igual.
+    pub fn com_etiquetas(mut self, etiquetas: &crate::etiquetas::EtiquetasAudio) -> Self {
+        self.titulo = etiquetas.titulo.clone();
+        self.artista = etiquetas.artista.clone();
+        self
     }
 
     /// `true` se o ficheiro pode veicular no instante `agora`
@@ -323,6 +353,10 @@ impl FicheiroRegistado {
     /// ficheiro e a validade fica vazia (veicula sempre). O
     /// `registado_em` antigo vem em ISO 8601 e é convertido para
     /// época; se não der para ler, usa-se `0`.
+    ///
+    /// D1-N1: `titulo`/`artista` vindos do sidecar são ignorados
+    /// (ficam a `None`) — as etiquetas só valem quando lidas do
+    /// ficheiro real (ver `com_etiquetas`).
     pub fn a_partir_de_sidecar(json: &str, ficheiro: &str) -> Result<Self, String> {
         let valor: serde_json::Value =
             serde_json::from_str(json).map_err(|e| format!("sidecar inválido: {e}"))?;
@@ -350,7 +384,7 @@ impl FicheiroRegistado {
             obter_texto("valido_de").and_then(|iso| epoch_de_iso8601(&iso, FUSO_EMISSORA_MIN));
         let valido_ate =
             obter_texto("valido_ate").and_then(|iso| epoch_de_iso8601(&iso, FUSO_EMISSORA_MIN));
-        Self::novo(
+        let registo = Self::novo(
             ficheiro,
             tipo,
             codigo.as_deref(),
@@ -360,7 +394,15 @@ impl FicheiroRegistado {
             registado_em,
             valido_de,
             valido_ate,
-        )
+        )?;
+        // D1-N1 (2.ª ronda): as etiquetas (`titulo`/`artista`) do
+        // sidecar são IGNORADAS — um sidecar forjado na partilha
+        // podia inventá-las e poluir o snapshot do log. Ficam a
+        // `None` aqui; quem importa o sidecar lê as etiquetas do
+        // ficheiro real (`ler_etiquetas` + `com_etiquetas`). O
+        // `registos.json` central continua a guardar as etiquetas
+        // lidas no registo — só o sidecar é que não as fornece.
+        Ok(registo)
     }
 }
 
@@ -389,21 +431,72 @@ impl RegistroFicheiros {
     }
 
     /// Procura um registo pelo caminho exacto do ficheiro.
+    ///
+    /// Regra de casamento (C8 + D1-N1 — um registo forjado não pode
+    /// filtrar o ficheiro verdadeiro):
+    ///
+    /// 1. o caminho exacto ganha sempre — um casamento por nome
+    ///    nunca é preferido a um casamento por caminho exacto;
+    /// 2. o casamento só pelo nome (reserva para quando o caminho
+    ///    registado tem outra base, ex.: outra letra de unidade no
+    ///    Windows) só vale **dentro da mesma pasta**: o nome da
+    ///    pasta do ficheiro registado tem de ser o nome da pasta do
+    ///    ficheiro pedido (`Comerciais` casa com `Comerciais` noutra
+    ///    base, mas nunca com `Entrada`) — e só se o ficheiro
+    ///    registado **existir no caminho registado**. Um registo que
+    ///    aponta para um ficheiro inexistente, ou para outra pasta,
+    ///    não filtra nada.
+    ///
+    /// Porque é que isto fecha o D1-N1 sem ignorar `codigo`/
+    /// `valido_*` dos sidecars: a rotação nunca escolhe um caminho
+    /// a partir do registo — todos os caminhos do ar vêm da
+    /// listagem das pastas registadas (ver o resolvedor) e o
+    /// registo só é consultado como filtro de validade, por
+    /// `procurar_por_caminho`. Um registo forjado para um ficheiro
+    /// da `Entrada/` não casa com o ficheiro verdadeiro da
+    /// `Comerciais/` (pastas diferentes), por isso não o suprime
+    /// nem lhe empresta código/validade; e o ficheiro forjado, na
+    /// `Entrada/`, nunca é listado por nenhuma pasta do ar, por
+    /// isso o seu código/validade nunca o põem na rotação. O
+    /// ataque que resta — escrever o sidecar forjado directamente
+    /// na `Comerciais/` — exige escrita nessa pasta, o mesmo nível
+    /// de acesso que substituir o áudio (fora do modelo de ameaça
+    /// da partilha da `Entrada/`).
+    ///
+    /// Sem caminho exacto nem nome na mesma pasta com ficheiro
+    /// existente, devolve `None` (o ficheiro é tratado como não
+    /// registado e veicula sempre, como antes).
     pub fn procurar_por_caminho(&self, caminho: &Path) -> Option<&FicheiroRegistado> {
         let alvo = caminho.to_string_lossy();
-        self.ficheiros
-            .iter()
-            .find(|f| f.ficheiro == alvo)
-            .or_else(|| {
-                // Reserva: comparar só o nome do ficheiro (o caminho
-                // registado pode ter outra base, ex.: outra letra de
-                // unidade no Windows).
-                let nome = caminho.file_name().map(|n| n.to_string_lossy());
-                match nome {
-                    Some(n) => self.ficheiros.iter().find(|f| f.nome == n),
-                    None => None,
-                }
-            })
+        if let Some(exacto) = self.ficheiros.iter().find(|f| f.ficheiro == alvo) {
+            return Some(exacto);
+        }
+        // Reserva: comparar só o nome do ficheiro (o caminho
+        // registado pode ter outra base, ex.: outra letra de
+        // unidade no Windows) — mas só dentro da MESMA pasta (o
+        // nome da pasta tem de coincidir) e só se o ficheiro
+        // registado existir mesmo no caminho registado (C8/D1-N1).
+        let nome = caminho.file_name().map(|n| n.to_string_lossy())?;
+        let pasta_pedida = caminho
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy());
+        let pasta_pedida = pasta_pedida?;
+        self.ficheiros.iter().find(|f| {
+            if f.nome != nome {
+                return false;
+            }
+            let registado = Path::new(&f.ficheiro);
+            if !registado.is_file() {
+                return false;
+            }
+            registado
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy())
+                .as_deref()
+                == Some(pasta_pedida.as_ref())
+        })
     }
 
     /// Todos os registos com este código (chave normalizada — zeros

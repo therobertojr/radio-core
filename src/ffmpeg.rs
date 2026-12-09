@@ -152,17 +152,51 @@ pub fn descobrir_ffmpeg_em(
     None
 }
 
+/// No Windows, os processos filhos não abrem janela de consola
+/// (`CREATE_NO_WINDOW`, 0x08000000): sem isto, cada `ffmpeg` lançado
+/// mostrava uma janela de CMD — o "monte de CMD" em cada áudio de
+/// WhatsApp (Opus/WMA). Noutros sistemas operativos não faz nada,
+/// para o mesmo código compilar no Linux (o CI corre nos dois).
+///
+/// É o mesmo helper do Play It! (`audio.rs`): o caminho protegido de
+/// lá era **inalcançável para Opus/WMA**, porque é o `ffmpeg` do core
+/// que decodifica esses formatos (ver [`crate::decode::decode_file`])
+/// — por isso o helper vive aqui também e é usado nos DOIS spawns
+/// deste módulo (`-version` e decode completo), sempre com `-nostdin`
+/// (o `ffmpeg` nunca lê do stdin — sem isto, herdava o stdin da app
+/// e podia bloquear à espera de input).
+#[cfg(target_os = "windows")]
+pub fn sem_janela(comando: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    comando.creation_flags(0x08000000)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn sem_janela(comando: &mut std::process::Command) -> &mut std::process::Command {
+    comando
+}
+
 /// `true` se houver um `ffmpeg` descoberto **e** ele responder a
 /// `-version` (o binário existe e corre).
 pub fn ffmpeg_disponivel() -> bool {
     match descobrir_ffmpeg() {
-        Some(binario) => std::process::Command::new(&binario)
-            .arg("-version")
-            .output()
-            .map(|saida| saida.status.success())
-            .unwrap_or(false),
+        Some(binario) => ffmpeg_disponivel_com(&binario),
         None => false,
     }
+}
+
+/// A verificação de [`ffmpeg_disponivel`], com o binário injectado
+/// (para os testes não dependerem do ambiente da máquina). O spawn
+/// usa [`sem_janela`] e `-nostdin`, como o decode.
+pub fn ffmpeg_disponivel_com(binario: &Path) -> bool {
+    let mut comando = std::process::Command::new(binario);
+    sem_janela(&mut comando);
+    comando
+        .arg("-nostdin")
+        .arg("-version")
+        .output()
+        .map(|saida| saida.status.success())
+        .unwrap_or(false)
 }
 
 /// Decodifica `caminho` com o `ffmpeg` para PCM `f32` intercalado, a
@@ -172,7 +206,10 @@ pub fn ffmpeg_disponivel() -> bool {
 ///
 /// `ffmpeg` é o binário já descoberto por [`descobrir_ffmpeg`].
 pub fn decodificar_com_ffmpeg(ffmpeg: &Path, caminho: &Path) -> Result<DecodedAudio, DecodeError> {
-    let saida = std::process::Command::new(ffmpeg)
+    let mut comando = std::process::Command::new(ffmpeg);
+    sem_janela(&mut comando);
+    let saida = comando
+        .arg("-nostdin")
         .arg("-v")
         .arg("error")
         .arg("-i")

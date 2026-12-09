@@ -25,15 +25,24 @@
 //!   ao ar — é ele que o Record It! lê depois (guia §6.3).
 //! - Pontos não-destrutivos ([`CuePoints`]: início/fim, fades) são
 //!   aplicados na mistura; o ficheiro original nunca é reescrito.
-//! - A próxima faixa é pré-carregada ([`PlayoutEngine::precarregar_proximo`])
-//!   para o crossfade/gapless não esperar por decode.
+//! - A próxima faixa é pré-carregada para o crossfade/gapless não
+//!   esperar por decode — em duas fases (H25):
+//!   [`PlayoutEngine::preparar_precarga`] escolhe o item (barato,
+//!   sem decodificar) e [`PlayoutEngine::instalar_precarga`] instala
+//!   o áudio já decodificado. A aplicação decodifica **sem segurar
+//!   o lock do motor** — o decode síncrono de um Opus inteiro, com o
+//!   lock retido, bloqueava as polls de 1 Hz, o Pular e o FIXO.
+//!   [`PlayoutEngine::precarregar_proximo`] continua a existir como
+//!   atalho síncrono (decode imediato), para quem pode pagá-lo.
+
 //!
 //! # O que este motor NÃO faz
 //!
 //! Não abre dispositivos de áudio nem lê ficheiros `.txt` do disco
 //! (o mapa chega como `&str` já lido pela aplicação). Não corre
 //! threads: a aplicação é que chama `renderizar` na thread produtora
-//! e `precarregar_proximo` quando o item atual está a tocar.
+//! e conduz a pré-carga em duas fases (`preparar_precarga` → decode
+//! sem o lock → `instalar_precarga`) quando o item atual está a tocar.
 
 use crate::agendador::{minutos_agenda, minutos_dia_de_iso};
 use crate::audio::Clock;
@@ -44,11 +53,12 @@ use crate::map_parser::{
 };
 use crate::play_log::{PlayLog, PlayLogEntry};
 use crate::queue::{QueueItem, QueueItemKind, QueueOrigin};
+use crate::registro_ficheiros::RegistroFicheiros;
 use crate::resolver::{Resolucao, Resolver};
 use crate::schedule::{
     itens_fixos_por_agenda, minutos_agenda_de_item_fixo, Block, BlockMode, Schedule,
 };
-use crate::track::CuePoints;
+use crate::track::{CuePoints, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -187,6 +197,39 @@ pub struct ItemResolvido {
     pub hora_fixa: bool,
 }
 
+impl ItemResolvido {
+    /// Item manual sem hora marcada (inserção do operador/botoneira/
+    /// largar na fila): sem texto, sem duração conhecida, sem pontos,
+    /// com o ganho e o loop dados. A pausa manual usa este construtor
+    /// com `caminho = None`.
+    pub fn manual(
+        kind: QueueItemKind,
+        titulo: String,
+        caminho: Option<PathBuf>,
+        origem: QueueOrigin,
+        ganho: f32,
+        repetir: bool,
+    ) -> Self {
+        Self {
+            queue_item: QueueItem {
+                kind,
+                code: None,
+                title: titulo,
+                origin: origem,
+                block_id: None,
+            },
+            caminho,
+            e_texto: false,
+            duracao_ms: None,
+            cue: CuePoints::default(),
+            ganho: ganho.clamp(0.0, 2.0),
+            repetir,
+            inicio_previsto_min: None,
+            hora_fixa: false,
+        }
+    }
+}
+
 /// Resumo de um item, para a UI (serializável).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumoItem {
@@ -200,6 +243,11 @@ pub struct ResumoItem {
     pub origem: String,
     /// Duração em ms, quando conhecida.
     pub duracao_ms: Option<u64>,
+    /// Caminho do ficheiro de áudio, quando o item tem um (P0-6:
+    /// a pré-escuta da fila ouve a linha pelo caminho, sem
+    /// adivinhar índices; `None` = pausa, texto ou item sem
+    /// ficheiro). Só leitura — não muda o playout.
+    pub caminho: Option<String>,
 }
 
 /// Estado do motor, para a UI (serializável, lido a ~1 Hz).
@@ -234,6 +282,12 @@ pub struct EstadoMotor {
     /// 12 minutos"). Guarda só os últimos 8.
     #[serde(default)]
     pub avisos_agenda: Vec<String>,
+    /// `true` enquanto uma pausa manual segura o ar (item 2 do
+    /// feedback v0.1.0): sem áudio, sem avançar — só o Pular
+    /// retoma a programação. O item da pausa aparece em `atual`
+    /// com tipo `"pausa"`.
+    #[serde(default)]
+    pub pausa_manual: bool,
 }
 
 /// Nome curto e estável do tipo de item, para o log e para a UI.
@@ -248,6 +302,32 @@ pub fn tipo_nome(kind: QueueItemKind) -> &'static str {
         QueueItemKind::Trilha => "trilha",
         QueueItemKind::Programa => "programa",
         QueueItemKind::Externo => "externo",
+        QueueItemKind::Pausa => "pausa",
+    }
+}
+
+/// Reconstrói o [`MapItemKind`] de um item da fila, para a
+/// re-resolução (H17): a correspondência com [`kind_do_mapa`] /
+/// [`codigo_do_mapa`] é exacta — o único caso sem correspondência
+/// directa é o código personalizado, que `kind_do_mapa` guarda como
+/// `Vinheta` com código: uma vinheta COM código só pode ser um
+/// código personalizado (a `VH` simples não tem código). Itens sem
+/// código de mapa (manuais, pausas, emergência, programas) devolvem
+/// `None` — não se re-resolvem.
+fn kind_mapa_de_item(item: &ItemResolvido) -> Option<MapItemKind> {
+    use QueueItemKind::*;
+    match (item.queue_item.kind, item.queue_item.code.as_deref()) {
+        (Comercial, Some(c)) => Some(MapItemKind::Comercial(c.to_string())),
+        (Musica, Some(c)) => Some(MapItemKind::Musica(c.to_string())),
+        (Trilha, Some(c)) => Some(MapItemKind::Trilha(c.to_string())),
+        (TextoAoVivo, Some(c)) => Some(MapItemKind::Texto(c.to_string())),
+        (Vinheta, Some(c)) => Some(MapItemKind::Personalizado {
+            codigo: c.to_string(),
+        }),
+        (Vinheta, None) => Some(MapItemKind::Vinheta),
+        (VinhetaHoraCerta, _) => Some(MapItemKind::VinhetaHoraCerta),
+        (HoraCerta, _) => Some(MapItemKind::HoraCerta),
+        _ => None,
     }
 }
 
@@ -316,13 +396,27 @@ struct DescartePendente {
     proximo_inicio_min: u32,
 }
 
+/// Pausa manual em espera (item 2 do feedback v0.1.0): o motor
+/// segura o ar sem áudio até o operador pular — só o Pular retoma
+/// a programação. O Tocar não fura a pausa e o silêncio da espera
+/// não conta para o detector de silêncio (não dispara a emergência).
+#[derive(Debug, Clone)]
+struct PausaManual {
+    /// O item da pausa (tipo `Pausa`, sem ficheiro).
+    item: ItemResolvido,
+    /// Início da espera (ISO 8601, para o log quando for pulada).
+    inicio_iso: String,
+}
+
 /// O motor de playout.
 ///
 /// O motor é **síncrono e sem threads**: a aplicação chama
 /// [`PlayoutEngine::renderizar`] na thread produtora (que alimenta o
-/// ring buffer) e [`PlayoutEngine::precarregar_proximo`] quando o
-/// item atual está a tocar. O callback de áudio nunca toca neste
-/// motor — só drena o ring buffer.
+/// ring buffer) e conduz a pré-carga em duas fases
+/// ([`PlayoutEngine::preparar_precarga`] → decode sem o lock →
+/// [`PlayoutEngine::instalar_precarga`]) quando o item atual está a
+/// tocar. O callback de áudio nunca toca neste motor — só drena o
+/// ring buffer.
 pub struct PlayoutEngine {
     config: EngineConfig,
     decodificador: Box<dyn Decodificador>,
@@ -372,12 +466,24 @@ pub struct PlayoutEngine {
     descarte_pendente: Option<DescartePendente>,
     /// Avisos do agendador para a UI (últimos 8).
     avisos_agenda: Vec<String>,
+    /// Pausa manual em espera (`None` = sem pausa a segurar o ar).
+    pausa_manual: Option<PausaManual>,
     /// Nº de itens saltados por hora passada no último
     /// `carregar_mapa`.
     ultimo_mapa_saltados: usize,
     /// Aviso do último `carregar_mapa` fora de hora, se houve
     /// ("Mapa carregado às HH:MM — N itens anteriores saltados").
     ultimo_mapa_aviso: Option<String>,
+    /// Registro central de ficheiros (`registos.json`), quando a
+    /// aplicação o carrega (H12): é dele que sai o `sha256_snapshot`
+    /// das entradas do log. `None` = sem registo ligado (o log fica
+    /// como antes, com o SHA vazio).
+    registro_ficheiros: Option<RegistroFicheiros>,
+    /// Cadastro de faixas (ID3 + SHA-256 guardados no cadastro),
+    /// quando a aplicação o carrega (H12): é dele que sai o
+    /// `artist_snapshot` das entradas do log (e o SHA, quando o
+    /// registo central não o tiver). Vazio = sem cadastro ligado.
+    cadastro_faixas: Vec<Track>,
 }
 
 impl PlayoutEngine {
@@ -413,8 +519,11 @@ impl PlayoutEngine {
             blocos_com_atraso_aviso: Vec::new(),
             descarte_pendente: None,
             avisos_agenda: Vec::new(),
+            pausa_manual: None,
             ultimo_mapa_saltados: 0,
             ultimo_mapa_aviso: None,
+            registro_ficheiros: None,
+            cadastro_faixas: Vec::new(),
         }
     }
 
@@ -459,6 +568,82 @@ impl PlayoutEngine {
     /// A agenda operacional actual, se definida.
     pub fn agenda(&self) -> Option<&Schedule> {
         self.agenda.as_ref()
+    }
+
+    /// Liga o registro central de ficheiros (`registos.json`) ao
+    /// motor (H12): as entradas do log passam a trazer o
+    /// `sha256_snapshot` do ficheiro quando tocou (o hash guardado no
+    /// registo) e o `artist_snapshot` (as etiquetas ID3 lidas no
+    /// momento do registo), para o relatório poder assinalar
+    /// "ficheiro alterado desde o cadastro" e mostrar o artista. A
+    /// aplicação chama isto ao carregar o `registos.json` (e sempre
+    /// que ele mudar); sem isto, o SHA e o artista do log ficam
+    /// vazios (o artista cai então para o cadastro de faixas, se
+    /// ligado por `definir_cadastro_faixas`).
+    pub fn definir_registro_ficheiros(&mut self, registro: RegistroFicheiros) {
+        self.registro_ficheiros = Some(registro);
+    }
+
+    /// Liga o cadastro de faixas (ID3 + SHA-256 guardados no
+    /// cadastro) ao motor (H12): as entradas do log passam a trazer
+    /// o `artist_snapshot` (o artista da ID3 guardada) e, quando o
+    /// registo central não tiver o SHA, o `sha256_snapshot` do
+    /// cadastro. A aplicação chama isto com a lista de faixas
+    /// cadastradas; sem isto, o artista do log fica vazio, como antes.
+    pub fn definir_cadastro_faixas(&mut self, cadastro: Vec<Track>) {
+        self.cadastro_faixas = cadastro;
+    }
+
+    /// Snapshots de artista/SHA-256 para uma entrada do log (H12).
+    ///
+    /// - Artista: primeiro do registo central (`registos.json`) —
+    ///   as etiquetas ID3 lidas no momento do registo — e, sem ele,
+    ///   do cadastro de faixas (ID3 guardada no cadastro), procurado
+    ///   pelo caminho exacto do ficheiro e, sem ele, pelo código do
+    ///   item. Sem registo nem cadastro (ou sem faixa), vazio.
+    /// - SHA-256: primeiro do registo central (`registos.json`) e, em
+    ///   falta, do cadastro. Sem ficheiro (texto ao vivo, pausa,
+    ///   alerta), `None`.
+    ///
+    /// A precedência (registo antes do cadastro, nos dois campos) é
+    /// deliberada: o relatório compara o SHA do log com o SHA do
+    /// cadastro, por isso o snapshot do log tem de vir de outra
+    /// fonte — se o ficheiro for re-registado com outro hash, a
+    /// divergência "ficheiro alterado desde o cadastro" dispara; o
+    /// artista segue a mesma ordem para os dois campos virem da
+    /// mesma fonte. O formato do CSV do log não muda: as colunas já
+    /// existiam, só passam a ter valor.
+    fn snapshot_para(
+        &self,
+        caminho: Option<&Path>,
+        codigo: Option<&str>,
+    ) -> (String, Option<String>) {
+        let registo = caminho.and_then(|c| {
+            self.registro_ficheiros
+                .as_ref()
+                .and_then(|r| r.procurar_por_caminho(c))
+        });
+        let faixa = caminho
+            .and_then(|c| {
+                let alvo = c.to_string_lossy();
+                self.cadastro_faixas.iter().find(|t| t.path == alvo)
+            })
+            .or_else(|| {
+                codigo.and_then(|c| {
+                    self.cadastro_faixas
+                        .iter()
+                        .find(|t| t.code.as_deref() == Some(c))
+                })
+            });
+        let artista = registo
+            .and_then(|f| f.artista.clone())
+            .filter(|a| !a.trim().is_empty())
+            .or_else(|| faixa.and_then(|t| t.artist.clone()))
+            .unwrap_or_default();
+        let sha256 = registo
+            .and_then(|f| f.sha256.clone())
+            .or_else(|| faixa.and_then(|t| t.sha256.clone()));
+        (artista, sha256)
     }
 
     /// `true` enquanto um bloco noturno da agenda está no ar. A
@@ -624,6 +809,9 @@ impl PlayoutEngine {
                 .map(|b| b.id.clone());
             for item in entrada.items {
                 let resolvido = resolver.resolver_item(&item.kind, entrada.hour, entrada.minute);
+                // P0-9: hora certa por fallback deixa o aviso
+                // "hora aproximada" nos avisos da agenda.
+                self.registar_aviso_hora_aproximada(resolver);
                 match resolvido {
                     Some(Resolucao::Audio(caminho)) => {
                         let titulo = titulo_do_mapa(&item.kind, Some(&caminho));
@@ -670,7 +858,16 @@ impl PlayoutEngine {
                             .motivo_ultimo_salto()
                             .map(|m| format!("{m} para {}", item.raw))
                             .unwrap_or_else(|| format!("ficheiro em falta para {}", item.raw));
-                        self.registar_salto(&item, &motivo);
+                        // H17: o item fica na fila como marcador sem
+                        // ficheiro, no lugar — quando o ficheiro for
+                        // registado, `resolver_itens_sem_ficheiro`
+                        // resolve-o sem recarregar o mapa.
+                        self.enfileirar_marcador_sem_ficheiro(
+                            &item,
+                            entrada_agenda,
+                            bloco_id.as_deref(),
+                            &motivo,
+                        );
                     }
                 }
             }
@@ -692,6 +889,116 @@ impl PlayoutEngine {
         erros
     }
 
+    /// Enfileira um item do mapa/grade que falhou a resolução como
+    /// MARCADOR sem ficheiro (H17, 2.ª ronda): fica na fila, no
+    /// lugar, com o tipo/código/hora — e
+    /// [`PlayoutEngine::resolver_itens_sem_ficheiro`] volta a
+    /// resolvê-lo quando o ficheiro for registado, sem recarregar
+    /// o mapa. Sem ficheiro, nunca toca: quando chega a vez dele e
+    /// continua sem ficheiro, `avancar()` salta-o com “ficheiro em
+    /// falta”. O motivo da falha vai para os avisos da agenda
+    /// (visível antes do break), não para o log — o salto só se
+    /// regista no log se o item chegar ao ar sem ficheiro. O
+    /// marcador nunca é texto ao vivo (`e_texto = false` mesmo para
+    /// `TEXTO:` — só passa a texto quando resolve para um ficheiro
+    /// de texto), por isso `avancar()` nunca o regista como
+    /// executado por engano.
+    fn enfileirar_marcador_sem_ficheiro(
+        &mut self,
+        item: &MapItem,
+        agenda_min: u32,
+        bloco_id: Option<&str>,
+        motivo: &str,
+    ) {
+        self.registar_aviso(&format!("{motivo} — fica na fila por resolver"));
+        self.fila.push_back(ItemResolvido {
+            queue_item: QueueItem {
+                kind: kind_do_mapa(&item.kind),
+                code: codigo_do_mapa(&item.kind),
+                title: titulo_do_mapa(&item.kind, None),
+                origin: QueueOrigin::Programado,
+                block_id: bloco_id.map(str::to_string),
+            },
+            caminho: None,
+            e_texto: false,
+            duracao_ms: None,
+            cue: CuePoints::default(),
+            ganho: 1.0,
+            repetir: false,
+            inicio_previsto_min: Some(agenda_min),
+            hora_fixa: true,
+        });
+    }
+
+    /// Re-resolve os itens da fila que estão sem ficheiro (H17,
+    /// 2.ª ronda): os marcadores que `carregar_mapa`/`carregar_grade`
+    /// deixaram na fila quando o ficheiro ainda não estava registado
+    /// (ex.: o spot da redacção que só foi registado depois da
+    /// carga do mapa) passam a ter ficheiro, no lugar, sem
+    /// recarregar o mapa. Devolve quantos itens foram resolvidos.
+    ///
+    /// Só toca em marcadores da programação (sem ficheiro, com
+    /// código de mapa): nunca no item no ar (não está na fila) nem
+    /// no pré-carregado (que tem sempre ficheiro). Itens manuais
+    /// sem ficheiro não se resolvem — não têm código de mapa. Um
+    /// marcador que continua sem ficheiro fica na fila, no lugar,
+    /// para a próxima tentativa.
+    ///
+    /// A aplicação chama isto quando o registo muda (depois de
+    /// importar sidecars / registar um ficheiro) e/ou no tique
+    /// periódico, com um resolvedor fresco — é a peça que faltava
+    /// para o spot tardio entrar no ar sem o botão “Actualizar
+    /// fila”.
+    pub fn resolver_itens_sem_ficheiro(&mut self, resolver: &mut Resolver) -> usize {
+        let mut resolvidos = 0usize;
+        // Posição do pré-carregado (se houver): um marcador nunca o
+        // é — o pré-carregado tem sempre ficheiro — mas nunca se
+        // mexe nele aqui, por defesa.
+        let pre_pos = self.posicao_pre_carregado();
+        for indice in 0..self.fila.len() {
+            if Some(indice) == pre_pos {
+                continue;
+            }
+            let item = &mut self.fila[indice];
+            if item.caminho.is_some() || item.queue_item.origin != QueueOrigin::Programado {
+                continue;
+            }
+            let Some(kind) = kind_mapa_de_item(item) else {
+                continue;
+            };
+            // A hora certa resolve-se pela hora do item: o minuto de
+            // agenda é o minuto de relógio (o +1440 da madrugada
+            // sai com o resto — ver `minutos_agenda_de_item_fixo`).
+            let (hora, minuto) = match item.inicio_previsto_min {
+                Some(min) => (((min % 1440) / 60) as u8, (min % 60) as u8),
+                None => (0, 0),
+            };
+            match resolver.resolver_item(&kind, hora, minuto) {
+                Some(Resolucao::Audio(caminho)) => {
+                    item.queue_item.title = titulo_do_mapa(&kind, Some(&caminho));
+                    item.caminho = Some(caminho);
+                    item.e_texto = false;
+                    resolvidos += 1;
+                }
+                Some(Resolucao::Texto(caminho)) => {
+                    item.queue_item.title = titulo_do_mapa(&kind, Some(&caminho));
+                    item.caminho = Some(caminho);
+                    item.e_texto = true;
+                    resolvidos += 1;
+                }
+                None => {}
+            }
+        }
+        if resolvidos == 1 {
+            self.registar_aviso("1 item sem ficheiro foi resolvido e entrou na fila");
+        } else if resolvidos > 1 {
+            self.registar_aviso(&format!(
+                "{resolvidos} itens sem ficheiro foram resolvidos e entraram na fila"
+            ));
+        }
+        resolvidos
+    }
+
     /// Carrega a grade musical do dia (AU-C6): os blocos da grade
     /// alimentam a fila automaticamente com músicas das pastas
     /// indicadas, por sorteio/sequência segundo a regra de cada bloco.
@@ -699,6 +1006,8 @@ impl PlayoutEngine {
     /// Cada ficheiro é decodificado para medir a duração e os itens
     /// enchem o bloco até à sua duração prevista (com um teto de 240
     /// itens por carga, para um dia inteiro não pesar no arranque).
+    /// A duração vem primeiro do registo (H26) e só se decodifica
+    /// quando não há duração conhecida.
     /// Ficheiros que falham o decode são saltados sem parar a carga.
     /// Blocos já terminados são saltados (com aviso).
     ///
@@ -870,6 +1179,9 @@ impl PlayoutEngine {
         let mut adicionados = 0usize;
         for item in &entrada.items {
             let resolvido = resolver.resolver_item(&item.kind, entrada.hour, entrada.minute);
+            // P0-9: hora certa por fallback deixa o aviso
+            // "hora aproximada" nos avisos da agenda.
+            self.registar_aviso_hora_aproximada(resolver);
             match resolvido {
                 Some(Resolucao::Audio(caminho)) => {
                     let titulo = titulo_do_mapa(&item.kind, Some(&caminho));
@@ -918,7 +1230,9 @@ impl PlayoutEngine {
                         .motivo_ultimo_salto()
                         .map(|m| format!("{m} para {}", item.raw))
                         .unwrap_or_else(|| format!("ficheiro em falta para {}", item.raw));
-                    self.registar_salto(item, &motivo);
+                    // H17: como os itens do mapa — marcador sem
+                    // ficheiro, no lugar, para re-resolver depois.
+                    self.enfileirar_marcador_sem_ficheiro(item, agenda_min, bloco_id, &motivo);
                 }
             }
         }
@@ -1011,10 +1325,14 @@ impl PlayoutEngine {
                 continue;
             }
             // Resolver cada item uma só vez e ver se já está na fila.
-            let mut resolvidos: Vec<(MapItem, Option<Resolucao>)> = Vec::new();
+            let mut resolvidos: Vec<(MapItem, Option<Resolucao>, Option<String>)> = Vec::new();
             let mut algum_na_fila = false;
             for item in &entrada.items {
                 let resolvido = resolver.resolver_item(&item.kind, entrada.hour, entrada.minute);
+                // P0-9: guardar o aviso "hora aproximada" com a
+                // resolução — só se regista se o item for mesmo
+                // reposto na fila, mais abaixo.
+                let aviso = resolver.aviso_ultima_resolucao().map(str::to_string);
                 if let Some(resolucao) = &resolvido {
                     let caminho = match resolucao {
                         Resolucao::Audio(c) | Resolucao::Texto(c) => c,
@@ -1026,15 +1344,18 @@ impl PlayoutEngine {
                         algum_na_fila = true;
                     }
                 }
-                resolvidos.push((item.clone(), resolvido));
+                resolvidos.push((item.clone(), resolvido, aviso));
             }
             if algum_na_fila {
                 continue;
             }
-            for (item, resolvido) in resolvidos {
+            for (item, resolvido, aviso) in resolvidos {
                 let Some(resolucao) = resolvido else {
                     continue;
                 };
+                if let Some(aviso) = &aviso {
+                    self.registar_aviso(aviso);
+                }
                 let (caminho, e_texto, kind) = match resolucao {
                     Resolucao::Audio(c) => (c, false, kind_do_mapa(&item.kind)),
                     Resolucao::Texto(c) => (c, true, QueueItemKind::TextoAoVivo),
@@ -1183,9 +1504,11 @@ impl PlayoutEngine {
     }
 
     /// Enche um bloco da grade com músicas, do minuto `comeco` ao
-    /// minuto `fim` (minutos de agenda), até `teto` itens. Cada
-    /// ficheiro é decodificado para medir a duração; ficheiros que
-    /// falham o decode são saltados. `itens_fixos` são os itens fixos
+    /// minuto `fim` (minutos de agenda), até `teto` itens. A duração
+    /// de cada ficheiro vem primeiro do registo (H26 — `registos.json`
+    /// ou sidecar); só sem duração conhecida é que o ficheiro é
+    /// decodificado para a medir. Ficheiros que falham o decode são
+    /// saltados. `itens_fixos` são os itens fixos
     /// da grade ainda por enfileirar (por ordem de hora): quando o
     /// enchimento chega à hora de um deles, ele entra na fila antes
     /// da próxima música (A1). Devolve o nº de itens enfileirados.
@@ -1201,7 +1524,18 @@ impl PlayoutEngine {
         if teto == 0 || comeco >= fim {
             return 0;
         }
-        let pasta = resolver.caminho_pasta(&bloco.folder);
+        // H21: a pasta do bloco é confinada à pasta base da rádio —
+        // um `PASTA=../...` ou absoluto fora da base não enche nada
+        // (o bloco é ignorado, com aviso, sem tocar no disco).
+        let Some(pasta) = resolver.caminho_pasta(&bloco.folder) else {
+            self.registar_aviso(&format!(
+                "Bloco da grade {:02}:{:02} ignorado — a pasta {:?} está fora da pasta base da rádio",
+                bloco.start_hour(),
+                bloco.start_minute(),
+                bloco.folder
+            ));
+            return 0;
+        };
         let bloco_id = format!(
             "grade-{:02}:{:02}",
             bloco.start_hour(),
@@ -1218,9 +1552,17 @@ impl PlayoutEngine {
             let Some(caminho) = self.escolher_musica_do_bloco(bloco, resolver, &pasta) else {
                 break;
             };
-            let duracao = match self.decodificador.decodificar(&caminho) {
-                Ok(audio) => audio.duracao_ms(),
-                Err(_) => continue,
+            // H26: a duração vem primeiro do registo (registos.json
+            // ou sidecar) — carregar a grade não decodifica cada
+            // ficheiro inteiro só para a medir (cada Opus era um
+            // spawn de ffmpeg). Sem duração conhecida, o decode
+            // continua a ser o fallback.
+            let duracao = match resolver.duracao_conhecida(&caminho) {
+                Some(duracao) => duracao,
+                None => match self.decodificador.decodificar(&caminho) {
+                    Ok(audio) => audio.duracao_ms(),
+                    Err(_) => continue,
+                },
             };
             if duracao == 0 {
                 continue;
@@ -1308,12 +1650,32 @@ impl PlayoutEngine {
             }
         }
         self.fila = restantes;
-        self.proximo_precarregado = None;
-        self.proximo_item = None;
+        // D2-N1: só descartar a pré-carga se o item pré-carregado
+        // saiu da fila com o descarte (ver
+        // `descartar_precarga_se_item_saiu`).
+        self.descartar_precarga_se_item_saiu();
     }
 
-    /// Corta o item atual com fade-out de 500 ms; o fim fica registado
-    /// como `cortado por bloco fixo` quando o item terminar.
+    /// Descarta a pré-carga só quando o item pré-carregado já não
+    /// está na fila (D2-N1, 2.ª ronda): `avancar()` só usa o
+    /// pré-carregado quando ele é o item que vai tocar
+    /// (`proximo_item == item`), por isso manter a pré-carga de um
+    /// item que continua na fila nunca está errado — e evita
+    /// decodificar o próximo item em síncrono, com o lock retido,
+    /// no `pular()` e no FIXO. Se o item saiu da fila (foi
+    /// descartado pela operação), a pré-carga tem de sair também —
+    /// senão ficava pendurada e bloqueava qualquer pré-carga nova
+    /// (`instalar_precarga` recusa com um pré-carregado presente).
+    fn descartar_precarga_se_item_saiu(&mut self) {
+        let sobreviveu = match &self.proximo_item {
+            Some(pre) => self.fila.iter().any(|item| item == pre),
+            None => false,
+        };
+        if !sobreviveu {
+            self.proximo_precarregado = None;
+            self.proximo_item = None;
+        }
+    }
     fn cortar_atual_por_fixo(&mut self) {
         let Some(atual) = self.atual.as_mut() else {
             return;
@@ -1407,8 +1769,9 @@ impl PlayoutEngine {
             }
         }
         self.fila = restantes;
-        self.proximo_precarregado = None;
-        self.proximo_item = None;
+        // D2-N1: como em `aplicar_bloco_fixo` — só descartar a
+        // pré-carga se o item pré-carregado saiu da fila.
+        self.descartar_precarga_se_item_saiu();
     }
 
     /// Regista um aviso do agendador para a UI (sem ir para o log de
@@ -1423,17 +1786,32 @@ impl PlayoutEngine {
         }
     }
 
+    /// P0-9: quando o resolvedor resolveu uma hora certa por fallback
+    /// (ficheiro do minuto exacto em falta), o aviso "hora aproximada"
+    /// vai para os avisos da agenda, visíveis no No Ar. Fica fora do
+    /// log de execução — o log é o registo de auditoria do que foi ao
+    /// ar, e o aviso já lá está implícito no ficheiro que tocou.
+    fn registar_aviso_hora_aproximada(&mut self, resolver: &Resolver) {
+        if let Some(aviso) = resolver.aviso_ultima_resolucao() {
+            let aviso = aviso.to_string();
+            self.registar_aviso(&aviso);
+        }
+    }
+
     /// Regista um item do mapa saltado por hora passada, com o motivo
     /// decidido (`não veiculado (hora passada)`).
     fn registar_salto_hora_passada(&mut self, item: &crate::map_parser::MapItem) {
         let agora = self.relogio.wall_clock_iso8601();
+        // H12: o artista vem do cadastro, pelo código (não há
+        // ficheiro — o item foi saltado antes de resolver).
+        let (artista, sha256) = self.snapshot_para(None, codigo_do_mapa(&item.kind).as_deref());
         self.log.push(PlayLogEntry {
             started_at: agora.clone(),
             ended_at: Some(agora),
             track_code: codigo_do_mapa(&item.kind),
             title_snapshot: item.raw.clone(),
-            artist_snapshot: String::new(),
-            sha256_snapshot: None,
+            artist_snapshot: artista,
+            sha256_snapshot: sha256,
             item_type: tipo_nome(kind_do_mapa(&item.kind)).to_string(),
             origin: QueueOrigin::Programado,
             operator: self.config.operador.clone(),
@@ -1451,6 +1829,112 @@ impl PlayoutEngine {
                 .iter()
                 .any(|b| &b.id == id && b.mode == BlockMode::Locked),
             _ => false,
+        }
+    }
+
+    /// `true` enquanto uma pausa manual segura o ar (à espera de
+    /// Pular). O Tocar não fura a pausa e o silêncio da espera não
+    /// conta para o detector de silêncio.
+    pub fn em_pausa_manual(&self) -> bool {
+        self.pausa_manual.is_some()
+    }
+
+    // ── Índices da UI (H4) ───────────────────────────────────────
+    //
+    // A lista que a UI mostra (`estado().fila`) **não é** a fila
+    // crua: exclui o item já pré-carregado ("próximo"), que a UI
+    // mostra à parte. Sem pré-carga, os índices coincidem; com ela,
+    // os índices da UI a partir da posição do pré-carregado
+    // deslocam-se uma casa — e é aqui, num só sítio, que se traduz:
+    // todos os métodos da fila recebem **índices da UI** (os da
+    // lista que o operador vê) e traduzem-nos para índices crus
+    // antes de tocar na fila. A UI nunca precisa de saber onde está
+    // o pré-carregado, e nenhum método pode atingir o item errado
+    // por causa de um item com hora futura (`pre_pos > 0`).
+
+    /// Posição do item já pré-carregado ("próximo") na fila crua,
+    /// quando há um. `None` = nada pré-carregado (a lista da UI é
+    /// a fila crua, índice a índice).
+    fn posicao_pre_carregado(&self) -> Option<usize> {
+        self.proximo_item
+            .as_ref()
+            .and_then(|p| self.fila.iter().position(|i| i == p))
+    }
+
+    /// Traduz um índice da UI (índice em `estado().fila`) para o
+    /// índice cru na fila interna. Devolve `None` para índices fora
+    /// da lista da UI.
+    fn indice_ui_para_cru(&self, indice_ui: usize) -> Option<usize> {
+        let cru = match self.posicao_pre_carregado() {
+            Some(p) if indice_ui >= p => indice_ui + 1,
+            _ => indice_ui,
+        };
+        if cru < self.fila.len() {
+            Some(cru)
+        } else {
+            None
+        }
+    }
+
+    /// Traduz uma posição de inserção da UI (inserir **antes** do
+    /// item `indice_ui` da lista; `indice_ui` igual ao tamanho da
+    /// lista = inserir no fim) para a posição crua na fila interna.
+    /// Índices além do fim colam-se ao fim, como antes.
+    fn posicao_insercao_ui_para_cru(&self, indice_ui: usize) -> usize {
+        let fim_ui = self
+            .fila
+            .len()
+            .saturating_sub(usize::from(self.posicao_pre_carregado().is_some()));
+        if indice_ui >= fim_ui {
+            return self.fila.len();
+        }
+        self.indice_ui_para_cru(indice_ui)
+            .unwrap_or(self.fila.len())
+    }
+
+    /// Insere uma pausa manual no fim da fila (item 2 do feedback
+    /// v0.1.0): quando chegar a vez dela, o motor segura o ar sem
+    /// áudio até o operador a pular.
+    pub fn inserir_pausa(&mut self) {
+        let item = ItemResolvido::manual(
+            QueueItemKind::Pausa,
+            "Pausa manual".to_string(),
+            None,
+            QueueOrigin::Manual,
+            1.0,
+            false,
+        );
+        self.inserir_item_em(self.fila.len(), item);
+    }
+
+    /// Insere uma pausa manual na posição `indice` da fila (**índice
+    /// da UI**: 0 = a seguir ao item atual; `indice >= len` = no
+    /// fim). É o caminho do largar (drop) do botão "Pausa" dos
+    /// Spaces na fila.
+    pub fn inserir_pausa_em(&mut self, indice: usize) {
+        let item = ItemResolvido::manual(
+            QueueItemKind::Pausa,
+            "Pausa manual".to_string(),
+            None,
+            QueueOrigin::Manual,
+            1.0,
+            false,
+        );
+        self.inserir_item_em(indice, item);
+    }
+
+    /// Insere um item manual na posição `indice` da fila (**índice
+    /// da UI**: 0 = a seguir ao item atual; `indice >= len` = no
+    /// fim). É o caminho canónico dos largares (drop) na UI: pausa,
+    /// ficheiro de uma pasta ou botão dos Spaces. Se a frente da
+    /// fila muda, o pré-carregamento é invalidado (como em
+    /// `mover_na_fila`).
+    pub fn inserir_item_em(&mut self, indice: usize, item: ItemResolvido) {
+        let indice = self.posicao_insercao_ui_para_cru(indice);
+        self.fila.insert(indice, item);
+        if indice == 0 {
+            self.proximo_precarregado = None;
+            self.proximo_item = None;
         }
     }
 
@@ -1526,14 +2010,21 @@ impl PlayoutEngine {
         self.proximo_item = None;
     }
 
-    /// Move um item dentro da fila (`de` → `para`, índices da fila
-    /// como a UI os vê: 0 = próximo a ir ao ar). O item atual não se
-    /// move. Se a frente da fila muda, o pré-carregamento é invalidado
-    /// (o próximo volta a ser decodificado). Devolve `false` com
-    /// índices inválidos ou iguais, ou quando o item pertence a um
-    /// bloco `LOCKED` (não pode ser editado no ar).
+    /// Move um item dentro da fila (`de` → `para`, **índices da UI**:
+    /// 0 = próximo a ir ao ar, na lista que o operador vê). O item
+    /// atual não se move. Se a frente da fila muda, o
+    /// pré-carregamento é invalidado (o próximo volta a ser
+    /// decodificado). Devolve `false` com índices inválidos ou
+    /// iguais, ou quando o item pertence a um bloco `LOCKED` (não
+    /// pode ser editado no ar).
     pub fn mover_na_fila(&mut self, de: usize, para: usize) -> bool {
-        if de == para || de >= self.fila.len() || para >= self.fila.len() {
+        let Some(de) = self.indice_ui_para_cru(de) else {
+            return false;
+        };
+        let Some(para) = self.indice_ui_para_cru(para) else {
+            return false;
+        };
+        if de == para {
             return false;
         }
         if let Some(item) = self.fila.get(de) {
@@ -1552,8 +2043,12 @@ impl PlayoutEngine {
         true
     }
 
-    /// Ganho (volume) de um item da fila, por índice (0 = próximo).
+    /// Ganho (volume) de um item da fila, por **índice da UI**
+    /// (0 = próximo, na lista que o operador vê).
     pub fn definir_ganho_na_fila(&mut self, index: usize, ganho: f32) -> bool {
+        let Some(index) = self.indice_ui_para_cru(index) else {
+            return false;
+        };
         if let Some(item) = self.fila.get_mut(index) {
             item.ganho = ganho.clamp(0.0, 2.0);
             true
@@ -1572,8 +2067,12 @@ impl PlayoutEngine {
         }
     }
 
-    /// Liga/desliga o loop de um item da fila, por índice (0 = próximo).
+    /// Liga/desliga o loop de um item da fila, por **índice da UI**
+    /// (0 = próximo, na lista que o operador vê).
     pub fn definir_repetir_na_fila(&mut self, index: usize, repetir: bool) -> bool {
+        let Some(index) = self.indice_ui_para_cru(index) else {
+            return false;
+        };
         if let Some(item) = self.fila.get_mut(index) {
             item.repetir = repetir;
             true
@@ -1592,11 +2091,13 @@ impl PlayoutEngine {
         }
     }
 
-    /// Remove o item da fila na posição `index` (0 = próximo a ir ao
-    /// ar). Devolve o item removido, registado no log como excluído.
-    /// Devolve `None` com índice inválido ou quando o item pertence
-    /// a um bloco `LOCKED`.
+    /// Remove o item da fila na posição `index` (**índice da UI**:
+    /// 0 = próximo a ir ao ar, na lista que o operador vê). Devolve
+    /// o item removido, registado no log como excluído. Devolve
+    /// `None` com índice inválido ou quando o item pertence a um
+    /// bloco `LOCKED`.
     pub fn remover_da_fila(&mut self, index: usize) -> Option<ItemResolvido> {
+        let index = self.indice_ui_para_cru(index)?;
         if let Some(item) = self.fila.get(index) {
             if self.bloco_bloqueado(&item.queue_item.block_id) {
                 return None;
@@ -1607,13 +2108,17 @@ impl PlayoutEngine {
             self.proximo_precarregado = None;
             self.proximo_item = None;
         }
+        // H12: artista/SHA do ficheiro removido (para o log provar o
+        // que estava na fila).
+        let (artista, sha256) =
+            self.snapshot_para(item.caminho.as_deref(), item.queue_item.code.as_deref());
         self.log.push(PlayLogEntry {
             started_at: self.relogio.wall_clock_iso8601(),
             ended_at: None,
             track_code: item.queue_item.code.clone(),
             title_snapshot: item.queue_item.title.clone(),
-            artist_snapshot: String::new(),
-            sha256_snapshot: None,
+            artist_snapshot: artista,
+            sha256_snapshot: sha256,
             item_type: tipo_nome(item.queue_item.kind).to_string(),
             origin: item.queue_item.origin,
             operator: self.config.operador.clone(),
@@ -1640,6 +2145,48 @@ impl PlayoutEngine {
         self.proximo_item = None;
     }
 
+    /// Limpa a fila na virada automática do dia (O1-N1, 2.ª ronda):
+    /// descarta os itens da programação do dia anterior, mas PRESERVA
+    /// os itens inseridos à mão pelo operador (`origin == Manual` — o
+    /// que inclui as pausas manuais em espera, que só existem por
+    /// inserção manual) e os itens de blocos `LOCKED`. Os itens
+    /// descartados vão para o log com o motivo "removido na virada
+    /// automática do dia" — nunca "pelo operador", porque o descarte
+    /// é automático. O item atual continua a tocar. A pré-carga só é
+    /// descartada se o item pré-carregado tiver sido descartado; se
+    /// sobreviveu, a pré-carga mantém-se. É este o método que o
+    /// caminho de sistema (arranque/virada) usa; o caminho manual
+    /// continua a usar `limpar_fila()`.
+    pub fn limpar_fila_preservando_manuais(&mut self) {
+        let mut restantes = VecDeque::new();
+        let mut preservados = 0usize;
+        while let Some(item) = self.fila.pop_front() {
+            let manual = item.queue_item.origin == QueueOrigin::Manual;
+            if manual || self.bloco_bloqueado(&item.queue_item.block_id) {
+                restantes.push_back(item);
+                preservados += 1;
+            } else {
+                self.registar_salto_item(&item, "removido na virada automática do dia");
+            }
+        }
+        self.fila = restantes;
+        let pre_carregado_sobreviveu = match &self.proximo_item {
+            Some(pre) => self.fila.iter().any(|item| item == pre),
+            None => false,
+        };
+        if !pre_carregado_sobreviveu {
+            self.proximo_precarregado = None;
+            self.proximo_item = None;
+        }
+        if preservados == 1 {
+            self.registar_aviso("Virada do dia: 1 item manual preservado na fila");
+        } else if preservados > 1 {
+            self.registar_aviso(&format!(
+                "Virada do dia: {preservados} itens manuais preservados na fila"
+            ));
+        }
+    }
+
     /// Regista uma entrada manual no log (ex.: execução registada
     /// pelo operador fora do motor). O motor é a fonte da verdade do
     /// log, mas a UI pode registar execuções manuais por aqui.
@@ -1652,10 +2199,12 @@ impl PlayoutEngine {
     /// Começa a tocar a fila (a partir do item atual, ou do primeiro
     /// da fila). Se a fila estiver vazia, o motor fica à espera —
     /// o silêncio dispara a emergência ao fim do limite.
+    /// Uma pausa manual em espera **não** é furada pelo Tocar: o
+    /// ar continua seguro até o Pular (item 2 do feedback v0.1.0).
     pub fn tocar(&mut self) {
         self.tocando = true;
         self.pausado = false;
-        if self.atual.is_none() {
+        if self.atual.is_none() && self.pausa_manual.is_none() {
             self.avancar();
         }
     }
@@ -1673,10 +2222,14 @@ impl PlayoutEngine {
     }
 
     /// Para o ar e limpa a fila. O item atual é registado como
-    /// cortado (“parado pelo operador”).
+    /// cortado (“parado pelo operador”). Uma pausa manual em espera
+    /// também é desfeita (registada como parada pelo operador).
     pub fn parar(&mut self) {
         if let Some(atual) = self.atual.take() {
             self.registar_fim(&atual, false, Some("parado pelo operador".to_string()));
+        }
+        if let Some(pausa) = self.pausa_manual.take() {
+            self.registar_fim_pausa(&pausa, "parado pelo operador");
         }
         self.fila.clear();
         self.proximo_precarregado = None;
@@ -1688,18 +2241,117 @@ impl PlayoutEngine {
 
     /// Pula o item atual para o próximo. O item atual é registado
     /// como cortado (“cortado pelo operador”).
+    ///
+    /// Com uma pausa manual em espera, é **o Pular que retoma a
+    /// programação** (item 2 do feedback v0.1.0): a pausa é
+    /// registada como pulada e o motor avança para o seguinte. O
+    /// pré-carregado mantém-se — é o item a seguir à pausa, já
+    /// decodificado.
+    ///
+    /// Sem pausa em espera, o pré-carregado **também se mantém**
+    /// quando o item pré-carregado continua a ser o próximo devido
+    /// (D2-N1): `avancar()` só o usa quando ele é o item que vai
+    /// tocar, por isso o descarte era desnecessário — e custava um
+    /// decode síncrono do próximo item, com o lock retido. O
+    /// pré-carregado só é descartado quando já não está na fila
+    /// (ver `descartar_precarga_se_item_saiu`).
     pub fn pular(&mut self) {
+        if let Some(pausa) = self.pausa_manual.take() {
+            self.registar_fim_pausa(&pausa, "pausa manual pulada pelo operador");
+            if self.tocando {
+                self.avancar();
+            }
+            return;
+        }
         if let Some(atual) = self.atual.take() {
             self.registar_fim(&atual, false, Some("cortado pelo operador".to_string()));
         }
-        self.proximo_precarregado = None;
-        self.proximo_item = None;
+        self.descartar_precarga_se_item_saiu();
         if self.tocando {
             self.avancar();
         }
     }
 
     // ── Pré-carregamento (gapless) ────────────────────────────────
+
+    /// Seleciona o próximo item a pré-carregar — o próximo item
+    /// *devido* com áudio (textos não têm áudio para pré-carregar;
+    /// itens com hora futura não são devidos; uma pausa manual é um
+    /// corte limpo e nunca se pré-carrega para lá dela) — sem
+    /// decodificar nem tocar na fila. É a selecção partilhada pela
+    /// pré-carga síncrona e pela pré-carga em duas fases (H25).
+    fn selecionar_proximo_para_precarga(&self) -> Option<ItemResolvido> {
+        for i in self.fila.iter() {
+            if i.queue_item.kind == QueueItemKind::Pausa {
+                break;
+            }
+            if !i.e_texto
+                && i.caminho.is_some()
+                && match self.minutos_agenda_atuais() {
+                    Some(agora) => item_devido(i, agora),
+                    None => true,
+                }
+            {
+                return Some(i.clone());
+            }
+        }
+        None
+    }
+
+    /// Prepara a pré-carga do próximo item (H25): devolve o item a
+    /// decodificar, **sem decodificar** e sem tocar na fila.
+    ///
+    /// É a primeira metade da pré-carga em duas fases: a aplicação
+    /// chama isto com o lock do motor retido (é barato — só escolhe
+    /// o item), larga o lock, decodifica o ficheiro sem o lock
+    /// (noutra thread ou no thread de trabalho) e volta a pegar no
+    /// lock para [`PlayoutEngine::instalar_precarga`]. Assim o decode
+    /// de um Opus inteiro (lento, com spawn de `ffmpeg`) nunca
+    /// bloqueia as polls de 1 Hz, o Pular nem o FIXO. `None` = não há
+    /// nada para pré-carregar (ou já há um pré-carregado).
+    pub fn preparar_precarga(&self) -> Option<ItemResolvido> {
+        if self.proximo_precarregado.is_some() {
+            return None;
+        }
+        self.selecionar_proximo_para_precarga()
+    }
+
+    /// Instala o áudio já decodificado (fora do lock) como o próximo
+    /// pré-carregado (H25, segunda metade). Só instala se o item
+    /// continuar a ser o próximo a pré-carregar — se a fila mudou
+    /// entretanto (o operador pulou ou removeu o item), o buffer é
+    /// recusado (`false`) e descarta-se, sem tocar na fila. Com o
+    /// próximo instalado, o crossfade/gapless funciona como antes.
+    pub fn instalar_precarga(&mut self, item: ItemResolvido, audio: DecodedAudio) -> bool {
+        if self.proximo_precarregado.is_some() {
+            return false;
+        }
+        if self.selecionar_proximo_para_precarga().as_ref() != Some(&item) {
+            return false;
+        }
+        let audio = audio.reamostrar_para(self.config.sample_rate, self.config.channels);
+        self.proximo_precarregado = Some(audio);
+        self.proximo_item = Some(item);
+        // A transição entre o item atual e este próximo decide se há
+        // crossfade e com que duração (AU-M9).
+        self.recalcular_crossfade();
+        true
+    }
+
+    /// Rejeita uma pré-carga cuja decodificação falhou fora do lock
+    /// (H25): remove o item da fila e regista-o no log com o motivo
+    /// — o mesmo que a pré-carga síncrona fazia ao falhar o decode.
+    /// Devolve `false` se o item já não estiver na fila.
+    pub fn rejeitar_precarga(&mut self, item: &ItemResolvido, motivo: &str) -> bool {
+        let Some(indice) = self.fila.iter().position(|i| i == item) else {
+            return false;
+        };
+        let Some(saltado) = self.fila.remove(indice) else {
+            return false;
+        };
+        self.registar_salto_item(&saltado, motivo);
+        true
+    }
 
     /// Decodifica o próximo item da fila (se ainda não estiver
     /// pré-carregado). A aplicação chama isto na thread de trabalho
@@ -1710,51 +2362,34 @@ impl PlayoutEngine {
     /// NF-C1: pré-carrega o próximo item *devido* (o que `avancar`
     /// vai tocar a seguir), não a frente da fila — a frente pode ser
     /// um item com hora futura, que ainda não vai tocar.
+    ///
+    /// **Síncrono (H25):** decodifica com o lock do motor retido —
+    /// no caminho do produtor (renderizar/polls de 1 Hz), a aplicação
+    /// deve preferir a pré-carga em duas fases
+    /// ([`PlayoutEngine::preparar_precarga`] → decode sem o lock →
+    /// [`PlayoutEngine::instalar_precarga`]).
     pub fn precarregar_proximo(&mut self) {
         if self.proximo_precarregado.is_some() {
             return;
         }
         for _ in 0..32 {
-            // Primeiro item devido com áudio (textos não têm áudio
-            // para pré-carregar; itens com hora futura não são devidos).
-            let Some(indice) = self.fila.iter().position(|i| {
-                !i.e_texto
-                    && i.caminho.is_some()
-                    && match self.minutos_agenda_atuais() {
-                        Some(agora) => item_devido(i, agora),
-                        None => true,
-                    }
-            }) else {
+            let Some(item) = self.preparar_precarga() else {
                 return;
             };
-            let frente = self.fila[indice].clone();
-            let Some(caminho) = frente.caminho.clone() else {
-                self.fila.remove(indice);
+            let Some(caminho) = item.caminho.clone() else {
+                // A selecção só devolve itens com caminho; se isto
+                // acontecer, é um invariante quebrado — degradar com
+                // log em vez de pânico.
+                self.rejeitar_precarga(&item, "item sem ficheiro de áudio");
                 continue;
             };
             match self.decodificador.decodificar(&caminho) {
                 Ok(audio) => {
-                    let audio =
-                        audio.reamostrar_para(self.config.sample_rate, self.config.channels);
-                    self.proximo_precarregado = Some(audio);
-                    self.proximo_item = Some(frente);
-                    // A transição entre o item atual e este próximo
-                    // decide se há crossfade e com que duração (AU-M9).
-                    self.recalcular_crossfade();
+                    self.instalar_precarga(item, audio);
                     return;
                 }
                 Err(erro) => {
-                    // AU-B11: o índice foi verificado acima, mas um
-                    // `remove` vazio aqui seria um invariante
-                    // quebrado — degradar com log em vez de pânico.
-                    let Some(saltado) = self.fila.remove(indice) else {
-                        eprintln!(
-                            "motor: fila vazia ao saltar item com falha de decode \
-                             (invariante quebrado em precarregar_proximo)"
-                        );
-                        return;
-                    };
-                    self.registar_salto_item(&saltado, &format!("falha ao decodificar: {erro}"));
+                    self.rejeitar_precarga(&item, &format!("falha ao decodificar: {erro}"));
                 }
             }
         }
@@ -1781,6 +2416,12 @@ impl PlayoutEngine {
         // O relógio operacional é avaliado em cada ciclo de renderização
         // (0.6): FIXO/DESCARTE à hora, disparo automático, atrasos.
         self.verificar_agendador();
+        if self.pausa_manual.is_some() {
+            // Pausa manual em espera: silêncio deliberado — não
+            // conta para o detector de silêncio, não dispara a
+            // emergência e não avança (só o Pular retoma o ar).
+            return saida;
+        }
         if self.atual.is_none() {
             self.avancar();
         }
@@ -1864,7 +2505,12 @@ impl PlayoutEngine {
                     ((a.fim.saturating_sub(a.pos)) as u64 * 1000) / self.config.sample_rate as u64;
                 (Some(resumo(&a.item)), pos_ms, Some(rest_ms))
             }
-            None => (None, 0, None),
+            // Pausa manual em espera: aparece como o item "no ar"
+            // (tipo "pausa", sem duração) até o operador a pular.
+            None => match &self.pausa_manual {
+                Some(pausa) => (Some(resumo(&pausa.item)), 0, None),
+                None => (None, 0, None),
+            },
         };
         let bloco_atual = self.agenda.as_ref().and_then(|agenda| {
             let agora = self.minutos_agenda_atuais()?;
@@ -1881,11 +2527,11 @@ impl PlayoutEngine {
                 // A fila restante, sem o item já pré-carregado (que é
                 // o "próximo" e não está necessariamente à frente: com
                 // a espera pela hora (NF-C1), o próximo devido pode
-                // estar atrás de itens com hora futura).
-                let pre_pos = self
-                    .proximo_item
-                    .as_ref()
-                    .and_then(|p| self.fila.iter().position(|i| i == p));
+                // estar atrás de itens com hora futura). A posição do
+                // pré-carregado vive em `posicao_pre_carregado` — é
+                // a mesma que os métodos da fila usam para traduzir
+                // os índices da UI (H4).
+                let pre_pos = self.posicao_pre_carregado();
                 self.fila
                     .iter()
                     .enumerate()
@@ -1895,6 +2541,7 @@ impl PlayoutEngine {
             },
             silencio_ms: self.silencio_ms,
             emergencia_ativa: self.emergencia_ativa,
+            pausa_manual: self.pausa_manual.is_some(),
             total_log: self.log.len(),
             bloco_atual,
             avisos_agenda: self.avisos_agenda.clone(),
@@ -2001,17 +2648,28 @@ impl PlayoutEngine {
             let Some(item) = self.fila.remove(indice) else {
                 return;
             };
+            if item.queue_item.kind == QueueItemKind::Pausa {
+                // Pausa manual (item 2 do feedback v0.1.0): segurar
+                // o ar sem áudio até o operador pular — não avança,
+                // não toca nada, não dispara a emergência.
+                let inicio_iso = self.relogio.wall_clock_iso8601();
+                self.pausa_manual = Some(PausaManual { item, inicio_iso });
+                return;
+            }
             if item.e_texto {
                 // Texto ao vivo: não há áudio — regista como executado
                 // e avança imediatamente.
                 let agora = self.relogio.wall_clock_iso8601();
+                // H12: o texto pode estar no cadastro (título/artista).
+                let (artista, sha256) =
+                    self.snapshot_para(item.caminho.as_deref(), item.queue_item.code.as_deref());
                 self.log.push(PlayLogEntry {
                     started_at: agora.clone(),
                     ended_at: Some(agora),
                     track_code: item.queue_item.code.clone(),
                     title_snapshot: item.queue_item.title.clone(),
-                    artist_snapshot: String::new(),
-                    sha256_snapshot: None,
+                    artist_snapshot: artista,
+                    sha256_snapshot: sha256,
                     item_type: tipo_nome(item.queue_item.kind).to_string(),
                     origin: item.queue_item.origin,
                     operator: self.config.operador.clone(),
@@ -2048,7 +2706,7 @@ impl PlayoutEngine {
                         }
                     },
                     None => {
-                        self.registar_salto_item(&item, "item sem ficheiro de áudio");
+                        self.registar_salto_item(&item, "ficheiro em falta");
                         continue;
                     }
                 },
@@ -2139,9 +2797,14 @@ impl PlayoutEngine {
             proximo_consumido: 0,
             motivo_fim: None,
         });
-        // Pré-carregar o seguinte mal o atual começa (a aplicação
-        // também pode chamar `precarregar_proximo` explicitamente).
-        self.precarregar_proximo();
+        // H25: a pré-carga do seguinte NÃO é feita aqui — decodificar
+        // o próximo item neste ponto (dentro de `renderizar`, com o
+        // lock do motor retido) bloqueava as polls de 1 Hz, o Pular
+        // e o FIXO pelo tempo do decode (um Opus inteiro). A aplicação
+        // conduz a pré-carga em duas fases (`preparar_precarga` →
+        // decode sem o lock → `instalar_precarga`), ou chama
+        // `precarregar_proximo` explicitamente quando pode pagar o
+        // decode síncrono.
         // Com o próximo conhecido, a transição decide a janela de
         // crossfade (AU-M9).
         self.recalcular_crossfade();
@@ -2165,13 +2828,19 @@ impl PlayoutEngine {
 
     fn registar_fim(&mut self, atual: &EmExecucao, foi_ao_ar: bool, motivo: Option<String>) {
         let fim_iso = self.relogio.wall_clock_iso8601();
+        // H12: artista/SHA do ficheiro que tocou — é isto que permite
+        // ao relatório assinalar "ficheiro alterado desde o cadastro".
+        let (artista, sha256) = self.snapshot_para(
+            atual.item.caminho.as_deref(),
+            atual.item.queue_item.code.as_deref(),
+        );
         self.log.push(PlayLogEntry {
             started_at: atual.inicio_iso.clone(),
             ended_at: Some(fim_iso),
             track_code: atual.item.queue_item.code.clone(),
             title_snapshot: atual.item.queue_item.title.clone(),
-            artist_snapshot: String::new(),
-            sha256_snapshot: None,
+            artist_snapshot: artista,
+            sha256_snapshot: sha256,
             item_type: tipo_nome(atual.item.queue_item.kind).to_string(),
             origin: atual.item.queue_item.origin,
             operator: self.config.operador.clone(),
@@ -2180,17 +2849,20 @@ impl PlayoutEngine {
         });
     }
 
-    fn registar_salto(&mut self, item: &crate::map_parser::MapItem, motivo: &str) {
-        let agora = self.relogio.wall_clock_iso8601();
+    /// Regista o fim de uma pausa manual em espera (pulada ou
+    /// parada): uma só entrada no log, do início da espera ao fim,
+    /// sem veiculação (`aired = false`).
+    fn registar_fim_pausa(&mut self, pausa: &PausaManual, motivo: &str) {
+        let fim_iso = self.relogio.wall_clock_iso8601();
         self.log.push(PlayLogEntry {
-            started_at: agora.clone(),
-            ended_at: Some(agora),
-            track_code: codigo_do_mapa(&item.kind),
-            title_snapshot: item.raw.clone(),
+            started_at: pausa.inicio_iso.clone(),
+            ended_at: Some(fim_iso),
+            track_code: pausa.item.queue_item.code.clone(),
+            title_snapshot: pausa.item.queue_item.title.clone(),
             artist_snapshot: String::new(),
             sha256_snapshot: None,
-            item_type: tipo_nome(kind_do_mapa(&item.kind)).to_string(),
-            origin: QueueOrigin::Programado,
+            item_type: tipo_nome(pausa.item.queue_item.kind).to_string(),
+            origin: pausa.item.queue_item.origin,
             operator: self.config.operador.clone(),
             aired: false,
             cut_reason: Some(motivo.to_string()),
@@ -2199,13 +2871,16 @@ impl PlayoutEngine {
 
     fn registar_salto_item(&mut self, item: &ItemResolvido, motivo: &str) {
         let agora = self.relogio.wall_clock_iso8601();
+        // H12: artista/SHA do ficheiro saltado.
+        let (artista, sha256) =
+            self.snapshot_para(item.caminho.as_deref(), item.queue_item.code.as_deref());
         self.log.push(PlayLogEntry {
             started_at: agora.clone(),
             ended_at: Some(agora),
             track_code: item.queue_item.code.clone(),
             title_snapshot: item.queue_item.title.clone(),
-            artist_snapshot: String::new(),
-            sha256_snapshot: None,
+            artist_snapshot: artista,
+            sha256_snapshot: sha256,
             item_type: tipo_nome(item.queue_item.kind).to_string(),
             origin: item.queue_item.origin,
             operator: self.config.operador.clone(),
@@ -2367,6 +3042,10 @@ fn resumo(item: &ItemResolvido) -> ResumoItem {
         tipo: tipo_nome(item.queue_item.kind).to_string(),
         origem: item.queue_item.origin.as_str().to_string(),
         duracao_ms: item.duracao_ms,
+        caminho: item
+            .caminho
+            .as_ref()
+            .map(|c| c.to_string_lossy().into_owned()),
     }
 }
 
