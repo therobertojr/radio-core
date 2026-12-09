@@ -28,7 +28,7 @@ Por isso, neste momento:
    (anonimizado se preciso).
 3. Só depois, implementar `to_exp_line` em `src/ecad.rs` — com testes
    contra um `.exp` real.
-4. Validar o `.exp` gerado antes de o entregar (como o Áudio Master faz).
+4. Validar o `.exp` gerado antes de o entregar.
 
 ## Porque não adivinhar
 

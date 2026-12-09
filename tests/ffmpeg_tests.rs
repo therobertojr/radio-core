@@ -93,7 +93,71 @@ fn descoberta_devolve_none_sem_ffmpeg_em_lado_nenhum() {
     let _ = std::fs::remove_dir_all(&dir_vazio);
 }
 
-/// ALTO (conflito /usr/bin/ffmpeg): o sidecar com nome único por
+/// C9: o decode completo (`decodificar_com_ffmpeg` — o caminho que
+/// `decode_file` usa para Opus/WMA) arranca o `ffmpeg` com `-nostdin`.
+/// A prova é comportamental: um `ffmpeg` falso (script que regista os
+/// argumentos com que foi chamado e devolve PCM válido) e não um grep
+/// ao código — o relatório de implementação anterior afirmou
+/// "CREATE_NO_WINDOW em todos os spawns" só por inspecção e estava
+/// errado. O `CREATE_NO_WINDOW` em si é `cfg(windows)` (nesta máquina
+/// Linux o helper é um no-op); o que o teste prova nas duas
+/// plataformas é que os DOIS spawns passam pelo helper `sem_janela()`
+/// e levam `-nostdin`.
+#[test]
+fn decodificar_com_ffmpeg_usa_nostdin() {
+    use radio_core::ffmpeg::decodificar_com_ffmpeg;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = pasta_vazia("decode-nostdin");
+    let falso = dir.join("ffmpeg-falso");
+    std::fs::write(
+        &falso,
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nprintf '\\000\\000\\000\\000\\000\\000\\000\\000'\n",
+    )
+    .expect("escrever ffmpeg falso");
+    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
+        .expect("dar execução ao ffmpeg falso");
+    let opus = dir.join("audio.opus");
+    std::fs::write(&opus, b"opus falso").expect("escrever opus falso");
+    let audio = decodificar_com_ffmpeg(&falso, &opus).expect("o ffmpeg falso tem de devolver PCM");
+    assert_eq!(audio.sample_rate, 44100);
+    assert_eq!(audio.channels, 2);
+    assert_eq!(audio.samples.len(), 2, "8 bytes = 2 amostras f32");
+    let argv = std::fs::read_to_string(dir.join("argv.log")).expect("ler argv.log");
+    assert!(
+        argv.contains("-nostdin"),
+        "o decode tem de passar -nostdin ao ffmpeg; argv: {argv:?}"
+    );
+    assert!(
+        argv.contains("audio.opus"),
+        "o decode tem de passar o ficheiro ao ffmpeg; argv: {argv:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C9: a verificação `-version` (`ffmpeg_disponivel_com`) também
+/// passa pelo helper e leva `-nostdin` — era o segundo spawn sem
+/// protecção.
+#[test]
+fn ffmpeg_disponivel_com_usa_nostdin() {
+    use radio_core::ffmpeg::ffmpeg_disponivel_com;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = pasta_vazia("version-nostdin");
+    let falso = dir.join("ffmpeg-falso");
+    std::fs::write(
+        &falso,
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nexit 0\n",
+    )
+    .expect("escrever ffmpeg falso");
+    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
+        .expect("dar execução ao ffmpeg falso");
+    assert!(ffmpeg_disponivel_com(&falso), "o falso responde a -version");
+    let argv = std::fs::read_to_string(dir.join("argv.log")).expect("ler argv.log");
+    assert!(
+        argv.contains("-nostdin") && argv.contains("-version"),
+        "a verificação tem de passar -nostdin e -version; argv: {argv:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 /// app (`play-it-ffmpeg`, instalado em `/usr/bin/play-it-ffmpeg`) é
 /// descoberto ao lado do executável — e ganha ao `ffmpeg` genérico
 /// do sistema que vive no mesmo diretório.

@@ -180,6 +180,127 @@ fn ficheiros_emergencia_listados() {
     );
 }
 
+/// H21: confinamento à pasta base — `PASTA=` da grade e códigos do
+/// `codigos.json` não podem fazer o PC do ar tocar ficheiros
+/// arbitrários do disco.
+#[test]
+fn caminho_confinado_aceita_nomes_e_subpastas_dentro_da_base() {
+    let (pastas, _, _) = radio_teste();
+    assert_eq!(
+        pastas.caminho_confinado("Musicas"),
+        Some(PathBuf::from("/radio/Musicas"))
+    );
+    assert_eq!(
+        pastas.caminho_confinado("Vinhetas/Verao"),
+        Some(PathBuf::from("/radio/Vinhetas/Verao"))
+    );
+    // Caminho absoluto DENTRO da base também vale.
+    assert_eq!(
+        pastas.caminho_confinado("/radio/Musicas"),
+        Some(PathBuf::from("/radio/Musicas"))
+    );
+}
+
+#[test]
+fn caminho_confinado_rejeita_ponto_ponto_e_absolutos_fora_da_base() {
+    let (pastas, _, _) = radio_teste();
+    for mau in [
+        "../Segredo",
+        "Musicas/../../etc",
+        "..",
+        // Mesmo normalizando para dentro da base, `..` é sempre rejeitado.
+        "Musicas/../Comerciais",
+        "/etc/passwd",
+        "/radio/../etc",
+        "",
+    ] {
+        assert_eq!(
+            pastas.caminho_confinado(mau),
+            None,
+            "devia rejeitar {mau:?}"
+        );
+    }
+    // Nome parecido com a base não é "dentro" dela (comparação por
+    // componentes, não por prefixo de string).
+    assert_eq!(pastas.caminho_confinado("/radio2/Musicas"), None);
+}
+
+fn codigo_forjado(
+    codigo: &str,
+    pasta: &str,
+    padrao: Option<&str>,
+) -> radio_core::CodigoPersonalizado {
+    radio_core::CodigoPersonalizado {
+        codigo: codigo.to_string(),
+        descricao: "código de teste".to_string(),
+        tipo: radio_core::TipoCodigo::Vinheta,
+        pasta: pasta.to_string(),
+        padrao_arquivo: padrao.map(str::to_string),
+        modo: if padrao.is_some() {
+            radio_core::ModoResolucao::FicheiroExato
+        } else {
+            radio_core::ModoResolucao::SorteioNaPasta
+        },
+    }
+}
+
+#[test]
+fn codigo_com_pasta_fora_da_base_nao_resolve() {
+    let (pastas, ficheiros, mut registro) = radio_teste();
+    registro
+        .adicionar(codigo_forjado("VHFUGA", "../../etc", None))
+        .expect("código de teste válido");
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, erros) = parse_map_com_registro("08:00 VHFUGA\n", &registro);
+    assert!(erros.is_empty(), "o código existe no registro: {erros:?}");
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 8, 0),
+        None,
+        "a pasta fora da base não pode resolver"
+    );
+    assert!(
+        r.motivo_ultimo_salto()
+            .map(|m| m.contains("fora da pasta base"))
+            .unwrap_or(false),
+        "o motivo tem de explicar o confinamento: {:?}",
+        r.motivo_ultimo_salto()
+    );
+}
+
+#[test]
+fn codigo_com_ficheiro_exato_a_fugir_da_pasta_nao_resolve() {
+    let (pastas, ficheiros, mut registro) = radio_teste();
+    registro
+        .adicionar(codigo_forjado(
+            "VHFUGA2",
+            "Vinhetas/Verao",
+            Some("../../segredo.mp3"),
+        ))
+        .expect("código de teste válido");
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, erros) = parse_map_com_registro("08:00 VHFUGA2\n", &registro);
+    assert!(erros.is_empty());
+    assert_eq!(
+        r.resolver_item(&mapa.entries[0].items[0].kind, 8, 0),
+        None,
+        "o ficheiro exacto não pode fugir da pasta do código"
+    );
+}
+
+#[test]
+fn codigo_com_pasta_dentro_da_base_continua_a_resolver() {
+    // Regressão: o confinamento não pode quebrar os códigos legítimos.
+    let (pastas, ficheiros, registro) = radio_teste();
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    let (mapa, erros) = parse_map_com_registro("08:00 VHTV\n", &registro);
+    assert!(erros.is_empty());
+    let resolvido = r.resolver_item(&mapa.entries[0].items[0].kind, 8, 0);
+    assert!(
+        matches!(resolvido, Some(Resolucao::Audio(_))),
+        "VHTV (Vinhetas/Verao, dentro da base) tem de resolver: {resolvido:?}"
+    );
+}
+
 #[test]
 fn fs_file_store_pasta_inexistente_devolve_vazio() {
     let store = FsFileStore;
@@ -353,4 +474,143 @@ fn sequencial_avanca_por_ordem_alfabetica_em_ciclo() {
     assert_eq!(a, Some(PathBuf::from("/radio/Vinhetas/vh-a.wav")));
     assert_eq!(b, Some(PathBuf::from("/radio/Vinhetas/vh-b.wav")));
     assert_eq!(c, Some(PathBuf::from("/radio/Vinhetas/vh-a.wav")));
+}
+
+/// P0-9: fallback da hora certa — exacto → ±1 min → −12h (só ≥ 13h)
+/// → prefixo `HH` como último recurso, com aviso "hora aproximada".
+fn resolver_so_hora_certa(
+    ficheiros_hora: Vec<String>,
+) -> (Pastas, FicheirosFalsos, RegistroCodigos) {
+    let (pastas, mut ficheiros, registro) = radio_teste();
+    ficheiros
+        .pastas
+        .insert(PathBuf::from("/radio/HoraCerta"), ficheiros_hora);
+    (pastas, ficheiros, registro)
+}
+
+#[test]
+fn hc_exacto_nao_tem_aviso() {
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["1938.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 19, 38),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/1938.mp3")))
+    );
+    assert_eq!(r.aviso_ultima_resolucao(), None);
+}
+
+#[test]
+fn hc_minuto_seguinte_antes_do_anterior() {
+    let (pastas, ficheiros, registro) =
+        resolver_so_hora_certa(vec!["1939.mp3".into(), "1937.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 19, 38),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/1939.mp3")))
+    );
+    let aviso = r.aviso_ultima_resolucao().expect("fallback tem aviso");
+    assert!(aviso.contains("Hora aproximada"), "{aviso}");
+    assert!(aviso.contains("1939.mp3"), "{aviso}");
+    assert!(aviso.contains("minuto seguinte"), "{aviso}");
+}
+
+#[test]
+fn hc_minuto_anterior_quando_nao_ha_seguinte() {
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["1937.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 19, 38),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/1937.mp3")))
+    );
+    let aviso = r.aviso_ultima_resolucao().expect("fallback tem aviso");
+    assert!(aviso.contains("minuto anterior"), "{aviso}");
+}
+
+#[test]
+fn hc_minuto_seguinte_atravessa_a_hora() {
+    // 06:59 + 1 min = 07:00 — o vizinho atravessa a hora.
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["0700.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 6, 59),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/0700.mp3")))
+    );
+    assert!(r
+        .aviso_ultima_resolucao()
+        .map(|a| a.contains("Hora aproximada"))
+        .unwrap_or(false));
+}
+
+#[test]
+fn hc_menos_12h_so_quando_hora_maior_ou_igual_13() {
+    // 19h38 sem 1938/1939/1937 → 0738, depois 0739, depois 0737.
+    for (ficheiros, esperado) in [
+        (vec!["0738.mp3".to_string()], "0738.mp3"),
+        (vec!["0739.mp3".to_string()], "0739.mp3"),
+        (vec!["0737.mp3".to_string()], "0737.mp3"),
+    ] {
+        let (pastas, ficheiros, registro) = resolver_so_hora_certa(ficheiros);
+        let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+        assert_eq!(
+            r.resolver_item(&MapItemKind::HoraCerta, 19, 38),
+            Some(Resolucao::Audio(PathBuf::from(format!(
+                "/radio/HoraCerta/{esperado}"
+            )))),
+            "19:38 devia resolver para {esperado}"
+        );
+        let aviso = r.aviso_ultima_resolucao().expect("fallback tem aviso");
+        assert!(aviso.contains("12 h antes"), "{aviso}");
+    }
+    // Limite: às 13h38 também há −12h (13:38 → 01:38).
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["0138.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 13, 38),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/0138.mp3")))
+    );
+    assert!(r
+        .aviso_ultima_resolucao()
+        .map(|a| a.contains("12 h antes"))
+        .unwrap_or(false));
+}
+
+#[test]
+fn hc_menos_12h_nao_aplica_antes_das_13h() {
+    // 06:37 com só o ficheiro das 18:37 → nada (nem −12h, nem
+    // prefixo `HH`, porque "1837" não começa por "06").
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["1837.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(r.resolver_item(&MapItemKind::HoraCerta, 6, 37), None);
+    assert_eq!(r.aviso_ultima_resolucao(), None);
+}
+
+#[test]
+fn hc_prefixo_hh_e_ultimo_recurso() {
+    // Às 19:38, o ficheiro da hora (1900) só vale depois de
+    // esgotados ±1 min e −12h: com 0738 presente, ganha o 0738.
+    let (pastas, ficheiros, registro) =
+        resolver_so_hora_certa(vec!["1900.mp3".into(), "0738.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 19, 38),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/0738.mp3")))
+    );
+    // Só com o ficheiro da hora, o `HH` resolve — com aviso.
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec!["0600.mp3".into()]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(
+        r.resolver_item(&MapItemKind::HoraCerta, 6, 37),
+        Some(Resolucao::Audio(PathBuf::from("/radio/HoraCerta/0600.mp3")))
+    );
+    let aviso = r.aviso_ultima_resolucao().expect("fallback tem aviso");
+    assert!(aviso.contains("Hora aproximada"), "{aviso}");
+    assert!(aviso.contains("primeiro ficheiro da hora 06"), "{aviso}");
+}
+
+#[test]
+fn hc_sem_nada_salta_sem_aviso() {
+    let (pastas, ficheiros, registro) = resolver_so_hora_certa(vec![]);
+    let mut r = resolver(&pastas, &registro, &ficheiros, 0);
+    assert_eq!(r.resolver_item(&MapItemKind::HoraCerta, 6, 37), None);
+    assert_eq!(r.aviso_ultima_resolucao(), None);
 }

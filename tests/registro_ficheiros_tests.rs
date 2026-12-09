@@ -3,8 +3,9 @@
 
 use radio_core::map_parser::{parse_map_com_registro, MapItemKind};
 use radio_core::{
-    chave_codigo, epoch_de_iso8601, iso8601_de_epoch, validar_codigo_arquivo, FicheiroRegistado,
-    FileStore, Pastas, RegistroCodigos, RegistroFicheiros, Resolver, TipoFicheiro,
+    chave_codigo, epoch_de_iso8601, iso8601_de_epoch, validar_codigo_arquivo, EtiquetasAudio,
+    FicheiroRegistado, FileStore, Pastas, RegistroCodigos, RegistroFicheiros, Resolver,
+    TipoFicheiro,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -408,4 +409,293 @@ fn vinheta_expirada_nao_entra_no_sorteio() {
         .motivo_ultimo_salto()
         .map(|m| m.contains("fora da validade"))
         .unwrap_or(false));
+}
+
+// ─── C8: procurar_por_caminho endurecido ────────────────────────────
+
+#[test]
+fn procurar_por_caminho_prefere_o_caminho_exacto_ao_nome() {
+    // Dois registos com o mesmo nome em pastas diferentes: a procura
+    // pelo caminho exacto do segundo devolve o segundo, nunca o
+    // primeiro — o casamento por nome não pode tapar o exacto.
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            "/a/0055.mp3",
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            None,
+        ))
+        .unwrap();
+    registros
+        .adicionar(registado(
+            "/b/0055.mp3",
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            None,
+        ))
+        .unwrap();
+    let achado = registros
+        .procurar_por_caminho(Path::new("/b/0055.mp3"))
+        .expect("tem de haver registo");
+    assert_eq!(achado.ficheiro, "/b/0055.mp3");
+    let achado = registros
+        .procurar_por_caminho(Path::new("/a/0055.mp3"))
+        .expect("tem de haver registo");
+    assert_eq!(achado.ficheiro, "/a/0055.mp3");
+}
+
+#[test]
+fn procurar_por_caminho_por_nome_exige_ficheiro_existente() {
+    // Um registo forjado com o mesmo nome mas noutro caminho (que não
+    // existe no disco) não filtra o ficheiro verdadeiro: o casamento
+    // só por nome não vale sem o ficheiro registado existir.
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            "/lan/forjado/0055.mp3",
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            Some(AGORA - 60), // expirado — suprimia o spot verdadeiro
+        ))
+        .unwrap();
+    assert!(
+        registros
+            .procurar_por_caminho(Path::new("/radio/Comerciais/0055.mp3"))
+            .is_none(),
+        "o registo forjado (ficheiro inexistente) não pode filtrar o verdadeiro"
+    );
+}
+
+#[test]
+fn procurar_por_caminho_por_nome_vale_na_mesma_pasta_noutra_base() {
+    // A reserva continua a funcionar para a migração de unidade: o
+    // ficheiro registado existe no caminho registado, só a base de
+    // procura é outra — mas a PASTA tem de ser a mesma (D1-N1).
+    let dir = std::env::temp_dir().join(format!("radio_core_teste_c8_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pasta = dir.join("Comerciais");
+    std::fs::create_dir_all(&pasta).expect("criar pasta de teste");
+    let real = pasta.join("0055.mp3");
+    std::fs::write(&real, b"falso").expect("escrever ficheiro de teste");
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            real.to_str().unwrap(),
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            None,
+        ))
+        .unwrap();
+    let achado = registros
+        .procurar_por_caminho(Path::new("/outra-base/Comerciais/0055.mp3"))
+        .expect("o casamento por nome tem de valer na mesma pasta, noutra base");
+    assert_eq!(achado.ficheiro, real.to_string_lossy());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn procurar_por_caminho_por_nome_nao_vale_noutra_pasta() {
+    // D1-N1: um registo forjado para um ficheiro que EXISTE, mas
+    // noutra pasta (`Entrada/`), não filtra o ficheiro verdadeiro
+    // da `Comerciais/` — o casamento por nome só vale dentro da
+    // mesma pasta, mesmo com o ficheiro forjado no disco.
+    let dir = std::env::temp_dir().join(format!("radio_core_teste_d1n1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let entrada = dir.join("Entrada");
+    std::fs::create_dir_all(&entrada).expect("criar pasta de teste");
+    let forjado = entrada.join("0055.mp3");
+    std::fs::write(&forjado, b"falso").expect("escrever ficheiro de teste");
+    let mut registros = RegistroFicheiros::novo();
+    registros
+        .adicionar(registado(
+            forjado.to_str().unwrap(),
+            TipoFicheiro::Comercial,
+            Some("55"),
+            None,
+            Some(AGORA - 60), // expirado — suprimia o spot verdadeiro
+        ))
+        .unwrap();
+    assert!(
+        registros
+            .procurar_por_caminho(Path::new("/radio/Comerciais/0055.mp3"))
+            .is_none(),
+        "o registo forjado noutra pasta não pode filtrar o verdadeiro"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sidecar_forjado_nao_envenena_o_spot_verdadeiro() {
+    // D1-N1 (reprodução da bateria, 2.ª ronda): um sidecar forjado
+    // na `Entrada/` — `valido_ate` no passado, código e
+    // título/artista falsos — junto ao ficheiro de áudio REAL, é
+    // importado para o registo central, mas o spot verdadeiro da
+    // `Comerciais/` continua no ar e o log não usa os campos
+    // forjados: o casamento por nome não atravessa pastas e a
+    // rotação só tira ficheiros das pastas registadas.
+    let dir = std::env::temp_dir().join(format!(
+        "radio_core_teste_d1n1_cenario_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let comerciais = dir.join("Comerciais");
+    let entrada = dir.join("Entrada");
+    std::fs::create_dir_all(&comerciais).expect("criar pasta de teste");
+    std::fs::create_dir_all(&entrada).expect("criar pasta de teste");
+    let verdadeiro = comerciais.join("0055 - Cliente A.mp3");
+    let forjado_ficheiro = entrada.join("0055 - Cliente A.mp3");
+    std::fs::write(&verdadeiro, b"audio verdadeiro").expect("escrever ficheiro de teste");
+    std::fs::write(&forjado_ficheiro, b"audio forjado").expect("escrever ficheiro de teste");
+    let pastas = Pastas::nova(&dir);
+    let mut mapa: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    mapa.insert(comerciais.clone(), vec!["0055 - Cliente A.mp3".into()]);
+    let ficheiros = FicheirosFalsos { pastas: mapa };
+    let registro = RegistroCodigos::padrao();
+    let mut registros = RegistroFicheiros::novo();
+    let forjado = registado(
+        forjado_ficheiro.to_str().unwrap(),
+        TipoFicheiro::Comercial,
+        Some("55"),
+        None,
+        Some(AGORA - 60), // expirado
+    )
+    .com_etiquetas(&EtiquetasAudio {
+        titulo: Some("Spot Forjado".to_string()),
+        artista: Some("Artista Forjado".to_string()),
+    });
+    registros.adicionar(forjado).unwrap();
+    // O ficheiro verdadeiro não casa com o registo forjado.
+    assert!(
+        registros.procurar_por_caminho(&verdadeiro).is_none(),
+        "o registo forjado da Entrada não pode filtrar o ficheiro da Comerciais"
+    );
+    // … por isso resolve (o 55 continua no ar) e nunca é o ficheiro
+    // da Entrada que vai ao ar.
+    let mut r = resolver_com_registros(&pastas, &registro, &ficheiros, &registros);
+    let (mapa_txt, _) = parse_map_com_registro("06:00 55\n", &registro);
+    let item = &mapa_txt.entries[0].items[0];
+    let resolvido = r
+        .resolver_item(&item.kind, 6, 0)
+        .expect("o spot verdadeiro tem de continuar no ar");
+    let caminho = format!("{resolvido:?}");
+    assert!(
+        caminho.contains("Comerciais") && !caminho.contains("Entrada"),
+        "a rotação só tira ficheiros das pastas registadas: {caminho}"
+    );
+    assert_eq!(r.motivo_ultimo_salto(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sidecar_forjado_nao_traz_titulo_nem_artista() {
+    // D1-N1: `titulo`/`artista` vindos do sidecar são ignorados na
+    // importação — ficam a `None`, mesmo que o sidecar os traga. O
+    // código e a validade mantêm-se (ver o comentário em
+    // `procurar_por_caminho`: a rotação não os deixa chegar ao ar
+    // a partir da `Entrada/`).
+    let sidecar = serde_json::json!({
+        "ficheiro": "0055 - Cliente.mp3",
+        "tipo": "comercial",
+        "codigo": "55",
+        "titulo": "Spot Forjado",
+        "artista": "Artista Forjado",
+        "valido_ate": "2026-12-01T12:00:00-03:00",
+        "registado_em": "2026-12-08T12:00:00-03:00",
+    })
+    .to_string();
+    let registo =
+        FicheiroRegistado::a_partir_de_sidecar(&sidecar, "/radio/Entrada/0055 - Cliente.mp3")
+            .unwrap();
+    assert_eq!(registo.titulo, None, "o título forjado não entra");
+    assert_eq!(registo.artista, None, "o artista forjado não entra");
+    assert_eq!(registo.codigo.as_deref(), Some("55"));
+    assert_eq!(
+        registo.valido_ate,
+        epoch_de_iso8601("2026-12-01T12:00:00-03:00", -180)
+    );
+    // As etiquetas voltam a existir quando lidas do ficheiro real.
+    let com_etiquetas = registo.com_etiquetas(&EtiquetasAudio {
+        titulo: Some("Spot Verdadeiro".to_string()),
+        artista: Some("Artista Verdadeiro".to_string()),
+    });
+    assert_eq!(com_etiquetas.titulo.as_deref(), Some("Spot Verdadeiro"));
+    assert_eq!(com_etiquetas.artista.as_deref(), Some("Artista Verdadeiro"));
+}
+
+/// H12 (metade artista): título e artista (ID3 do registo) fazem a
+/// volta completa registo → JSON → registo, e sidecar → registo —
+/// sem eles, o `artist_snapshot` do log nunca se preenchia.
+#[test]
+fn etiquetas_titulo_e_artista_fazem_ida_e_volta() {
+    let etiquetas = EtiquetasAudio {
+        titulo: Some("Spot do Cliente X".to_string()),
+        artista: Some("Artista de Teste".to_string()),
+    };
+    let registo = registado(
+        "/radio/Comerciais/0055 - Cliente X.mp3",
+        TipoFicheiro::Comercial,
+        Some("55"),
+        None,
+        None,
+    )
+    .com_etiquetas(&etiquetas);
+    let mut registro = RegistroFicheiros::novo();
+    registro.adicionar(registo).unwrap();
+    // Volta pelo JSON do registo central.
+    let json = registro.guardar_em_json().unwrap();
+    assert!(json.contains("Artista de Teste"), "o JSON guarda o artista");
+    let lido = RegistroFicheiros::carregar_de_json(&json).unwrap();
+    assert_eq!(
+        lido.ficheiros[0].titulo.as_deref(),
+        Some("Spot do Cliente X")
+    );
+    assert_eq!(
+        lido.ficheiros[0].artista.as_deref(),
+        Some("Artista de Teste")
+    );
+    // Volta pelo sidecar (o formato que o Registrar escreve): as
+    // etiquetas do sidecar são IGNORADAS na importação (D1-N1) —
+    // ficam a `None` e só voltam quando lidas do ficheiro real, com
+    // `com_etiquetas` (o caminho do Registrar/importador).
+    let sidecar = serde_json::json!({
+        "ficheiro": "0055 - Cliente X.mp3",
+        "tipo": "comercial",
+        "codigo": "55",
+        "sha256": "sha-teste",
+        "titulo": "Spot do Cliente X",
+        "artista": "Artista de Teste",
+        "registado_em": "2026-12-08T12:00:00-03:00",
+    })
+    .to_string();
+    let do_sidecar =
+        FicheiroRegistado::a_partir_de_sidecar(&sidecar, "/radio/Comerciais/0055 - Cliente X.mp3")
+            .unwrap();
+    assert_eq!(do_sidecar.titulo, None, "o título do sidecar não entra");
+    assert_eq!(do_sidecar.artista, None, "o artista do sidecar não entra");
+    let com_etiquetas = do_sidecar.com_etiquetas(&etiquetas);
+    assert_eq!(com_etiquetas.titulo.as_deref(), Some("Spot do Cliente X"));
+    assert_eq!(com_etiquetas.artista.as_deref(), Some("Artista de Teste"));
+    // Sidecar antigo, sem etiquetas: os campos ficam vazios, sem erro.
+    let antigo = serde_json::json!({
+        "ficheiro": "0055 - Cliente X.mp3",
+        "tipo": "comercial",
+        "codigo": "55",
+        "registado_em": "2026-12-08T12:00:00-03:00",
+    })
+    .to_string();
+    let do_antigo =
+        FicheiroRegistado::a_partir_de_sidecar(&antigo, "/radio/Comerciais/0055 - Cliente X.mp3")
+            .unwrap();
+    assert_eq!(do_antigo.titulo, None);
+    assert_eq!(do_antigo.artista, None);
+    // Sem etiquetas, o registo antigo (JSON sem os campos) também lê.
+    let json_antigo = r#"{"versao": 1, "ficheiros": [{"ficheiro": "/radio/Comerciais/0055 - Cliente X.mp3", "nome": "0055 - Cliente X.mp3", "tipo": "comercial", "codigo": "55", "registado_em": 1796742000}]}"#;
+    let registro_antigo = RegistroFicheiros::carregar_de_json(json_antigo).unwrap();
+    assert_eq!(registro_antigo.ficheiros[0].titulo, None);
+    assert_eq!(registro_antigo.ficheiros[0].artista, None);
 }

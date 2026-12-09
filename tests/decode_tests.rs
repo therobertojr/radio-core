@@ -85,6 +85,85 @@ fn opus_decodificado_com_ffmpeg_quando_disponivel() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// C9 (caminho real): `decode_file` de um `.opus` (áudio do
+/// WhatsApp) usa o `ffmpeg` do core — e esse spawn leva `-nostdin`.
+/// A prova é o caminho real: um `ffmpeg` falso que regista os
+/// argumentos e depois executa o `ffmpeg` verdadeiro (passthrough —
+/// se outro teste o apanhar a meio, o comportamento é o do `ffmpeg`
+/// real). A variável `RADIO_FFMPEG` é reposta no fim do teste.
+#[test]
+fn decode_file_opus_usa_ffmpeg_do_core_com_nostdin() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join("radio_core_teste_opus_c9");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("criar pasta de teste");
+    // .opus real de 1 s, gerado pelo ffmpeg do sistema.
+    let opus = dir.join("whatsapp-c9.opus");
+    let estado = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:a",
+            "libopus",
+            opus.to_str().unwrap(),
+        ])
+        .status();
+    let Ok(estado) = estado else {
+        eprintln!("sem ffmpeg no PATH — teste C9 ignorado");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    if !estado.success() {
+        eprintln!("o ffmpeg não gerou o .opus — teste C9 ignorado");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    // Falso que regista os argumentos e executa o ffmpeg verdadeiro.
+    let falso = dir.join("ffmpeg-falso");
+    std::fs::write(
+        &falso,
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/argv.log\"\nexec ffmpeg \"$@\"\n",
+    )
+    .expect("escrever ffmpeg falso");
+    std::fs::set_permissions(&falso, std::fs::Permissions::from_mode(0o755))
+        .expect("dar execução ao ffmpeg falso");
+    // Repor RADIO_FFMPEG no fim, mesmo com panic.
+    struct ReporVar {
+        anterior: Option<std::ffi::OsString>,
+    }
+    impl Drop for ReporVar {
+        fn drop(&mut self) {
+            match &self.anterior {
+                Some(v) => std::env::set_var("RADIO_FFMPEG", v),
+                None => std::env::remove_var("RADIO_FFMPEG"),
+            }
+        }
+    }
+    let _repor = ReporVar {
+        anterior: std::env::var_os("RADIO_FFMPEG"),
+    };
+    std::env::set_var("RADIO_FFMPEG", &falso);
+    assert!(precisa_fallback_externo(&opus));
+    let audio = decode_file(&opus).expect("o .opus tem de descodificar com o ffmpeg do core");
+    assert_eq!(audio.sample_rate, 44100);
+    assert!((audio.duracao_ms() as i64 - 1000).abs() <= 100);
+    let argv = std::fs::read_to_string(dir.join("argv.log")).expect("ler argv.log");
+    let linha_decode = argv
+        .lines()
+        .find(|l| l.contains("whatsapp-c9.opus"))
+        .expect("o decode do .opus tem de passar pelo ffmpeg do core; argv: {argv:?}");
+    assert!(
+        linha_decode.contains("-nostdin"),
+        "o decode do .opus tem de passar -nostdin; argv: {linha_decode:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn reamostrar_para_metade_da_taxa() {
     let audio = decode_file(&caminho_fixture("musica-teste.wav")).unwrap();

@@ -9,7 +9,8 @@ use radio_core::schedule::{Block, BlockMode, Schedule};
 use radio_core::FileStore;
 use radio_core::{
     dias_desde_epoca, minutos_agenda, minutos_dia_de_iso, Clock, DecodeError, DecodedAudio,
-    Decodificador, EngineConfig, Pastas, PlayoutEngine, RegistroCodigos, Resolver,
+    Decodificador, EngineConfig, FicheiroRegistado, Pastas, PlayoutEngine, RegistroCodigos,
+    RegistroFicheiros, Resolver, TipoFicheiro,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -276,6 +277,218 @@ fn grade_alimenta_a_fila_automaticamente() {
     );
 }
 
+/// Descodificador que conta as chamadas (H26): prova que carregar a
+/// grade não decodifica ficheiros cuja duração já é conhecida.
+struct DecodificadorContador {
+    chamadas: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl DecodificadorContador {
+    fn novo() -> (Self, Arc<std::sync::atomic::AtomicUsize>) {
+        let chamadas = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            Self {
+                chamadas: chamadas.clone(),
+            },
+            chamadas,
+        )
+    }
+}
+
+impl Decodificador for DecodificadorContador {
+    fn decodificar(&self, caminho: &Path) -> Result<DecodedAudio, DecodeError> {
+        self.chamadas
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        DecodificadorFalso.decodificar(caminho)
+    }
+}
+
+/// `FileStore` que serve sidecars `<ficheiro>.registro.json` (H26).
+struct FicheirosComSidecar<'a> {
+    dentro: &'a FicheirosFalsos,
+    sidecars: HashMap<PathBuf, String>,
+}
+
+impl FileStore for FicheirosComSidecar<'_> {
+    fn listar(&self, pasta: &Path) -> Vec<String> {
+        self.dentro.listar(pasta)
+    }
+
+    fn existe(&self, caminho: &Path) -> bool {
+        self.dentro.existe(caminho)
+    }
+
+    fn ler_texto(&self, caminho: &Path) -> Option<String> {
+        self.sidecars.get(caminho).cloned()
+    }
+}
+
+fn motor_com_descodificador(
+    relogio: RelogioControlavel,
+    descodificador: Box<dyn Decodificador>,
+) -> PlayoutEngine {
+    PlayoutEngine::novo(
+        EngineConfig {
+            operador: "operador-teste".to_string(),
+            ..EngineConfig::default()
+        },
+        descodificador,
+        Box::new(relogio),
+    )
+}
+
+fn registros_musicas_com_duracao(duracao_ms: Option<u64>) -> RegistroFicheiros {
+    let mut registros = RegistroFicheiros::novo();
+    for nome in [
+        "0001-negativa.mp3",
+        "0002-positiva.mp3",
+        "musica-a.wav",
+        "musica-b.wav",
+    ] {
+        registros
+            .adicionar(
+                FicheiroRegistado::novo(
+                    &format!("/radio/Musicas/{nome}"),
+                    TipoFicheiro::Musica,
+                    None,
+                    None,
+                    None,
+                    duracao_ms,
+                    1_796_742_000,
+                    None,
+                    None,
+                )
+                .expect("registo de teste válido"),
+            )
+            .expect("adicionar registo de teste");
+    }
+    registros
+}
+
+/// H26: com a duração registada no `registos.json`, carregar a grade
+/// NÃO decodifica os ficheiros — o bloco enche-se com a duração
+/// registada (3 min por música → 20 itens numa hora) e o contador de
+/// decodes fica a zero.
+#[test]
+fn grade_usa_duracao_registada_sem_decodificar() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let registros = registros_musicas_com_duracao(Some(180_000));
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    resolver.com_registros(&registros, 1_796_742_000);
+    let (descodificador, chamadas) = DecodificadorContador::novo();
+    let relogio = RelogioControlavel::novo("2026-12-08T06:00:00-03:00");
+    let mut motor = motor_com_descodificador(relogio, Box::new(descodificador));
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-07:00 | PASTA=Musicas | REGRA=sorteio\n");
+    assert!(erros.is_empty());
+    let adicionados = motor.carregar_grade(&blocos, &mut resolver);
+    assert_eq!(adicionados, 20, "60 min a 3 min por música");
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nenhum ficheiro devia ser decodificado para medir a duração"
+    );
+    assert!(motor
+        .estado()
+        .fila
+        .iter()
+        .all(|i| i.duracao_ms == Some(180_000)));
+}
+
+/// H26 (fallback): sem duração registada, o decode continua a medir
+/// a duração como antes — 30 min de bloco, músicas de 2 s, 30 decodes.
+#[test]
+fn grade_sem_duracao_registada_decodifica_como_antes() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let registros = registros_musicas_com_duracao(None);
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    resolver.com_registros(&registros, 1_796_742_000);
+    let (descodificador, chamadas) = DecodificadorContador::novo();
+    let relogio = RelogioControlavel::novo("2026-12-08T06:30:00-03:00");
+    let mut motor = motor_com_descodificador(relogio, Box::new(descodificador));
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-07:00 | PASTA=Musicas | REGRA=sorteio\n");
+    assert!(erros.is_empty());
+    let adicionados = motor.carregar_grade(&blocos, &mut resolver);
+    assert_eq!(adicionados, 30);
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        30,
+        "sem duração conhecida, cada ficheiro é decodificado uma vez"
+    );
+}
+
+/// H26 (sidecar): sem `registos.json` ligado, a duração do sidecar
+/// `<ficheiro>.registro.json` também evita o decode.
+#[test]
+fn grade_usa_duracao_do_sidecar_sem_decodificar() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let mut sidecars: HashMap<PathBuf, String> = HashMap::new();
+    for nome in [
+        "0001-negativa.mp3",
+        "0002-positiva.mp3",
+        "musica-a.wav",
+        "musica-b.wav",
+    ] {
+        sidecars.insert(
+            PathBuf::from(format!("/radio/Musicas/{nome}.registro.json")),
+            r#"{"tipo": "musica", "duracao_ms": 180000, "registado_em": 1}"#.to_string(),
+        );
+    }
+    let com_sidecar = FicheirosComSidecar {
+        dentro: &ficheiros,
+        sidecars,
+    };
+    let mut resolver = Resolver::novo(&pastas, &registro, &com_sidecar, 0);
+    let (descodificador, chamadas) = DecodificadorContador::novo();
+    let relogio = RelogioControlavel::novo("2026-12-08T06:00:00-03:00");
+    let mut motor = motor_com_descodificador(relogio, Box::new(descodificador));
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-07:00 | PASTA=Musicas | REGRA=sorteio\n");
+    assert!(erros.is_empty());
+    let adicionados = motor.carregar_grade(&blocos, &mut resolver);
+    assert_eq!(adicionados, 20, "60 min a 3 min por música (sidecar)");
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a duração do sidecar devia evitar o decode"
+    );
+}
+
+/// H21: um bloco da grade com `PASTA=` fora da pasta base não enche
+/// nada — é ignorado com aviso, sem tocar no disco. A gramática não
+/// muda: `PASTA=../Segredo` continua a ler-se sem erro de parser.
+#[test]
+fn grade_com_pasta_fora_da_base_e_ignorada_com_aviso() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    let relogio = RelogioControlavel::novo("2026-12-08T06:30:00-03:00");
+    let mut motor = motor_teste(relogio);
+    let (blocos, erros) = parse_grade_blocks(
+        "BLOCO 06:00-07:00 | PASTA=../Segredo | REGRA=sorteio\n\
+         BLOCO 07:00-08:00 | PASTA=Musicas | REGRA=sorteio\n",
+    );
+    assert!(
+        erros.is_empty(),
+        "o parser aceita o PASTA=; é a resolução que confina: {erros:?}"
+    );
+    let adicionados = motor.carregar_grade(&blocos, &mut resolver);
+    // Só o bloco legítimo enche (60 min → 60 músicas de 2 s); o bloco
+    // com traversal enche 0.
+    assert_eq!(adicionados, 60);
+    assert!(
+        motor
+            .avisos_agenda()
+            .iter()
+            .any(|a| a.contains("fora da pasta base")),
+        "devia haver aviso de confinamento: {:?}",
+        motor.avisos_agenda()
+    );
+    // Nada do bloco ilegítimo entrou na fila.
+    assert!(motor.estado().fila.iter().all(|i| i.titulo != "Segredo"));
+}
+
 #[test]
 fn grade_com_bloco_ja_terminado_e_saltada_com_aviso() {
     let (pastas, ficheiros) = radio_teste();
@@ -339,6 +552,68 @@ fn fixo_corta_o_item_atual_no_segundo_exato() {
         .find(|e| e.item_type == "comercial")
         .expect("o comercial das 09:00 devia ir ao ar");
     assert!(comercial.aired);
+}
+
+/// D2-N1 (residual do H25, 2.ª ronda): o FIXO também não descarta
+/// a pré-carga quando o item pré-carregado continua a ser o próximo
+/// devido — depois do corte, o 55 entra no ar sem um decode
+/// síncrono novo (o contador prova-o: 2 decodes no total — vinheta
+/// + pré-carga do 55 — e nenhum a mais quando o 55 começa).
+#[test]
+fn fixo_mantem_a_precarga_do_proximo_devido() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    let relogio = RelogioControlavel::novo("2026-12-08T08:59:00-03:00");
+    let (descodificador, chamadas) = DecodificadorContador::novo();
+    let mut motor = PlayoutEngine::novo(
+        EngineConfig {
+            crossfade_ms: 1000,
+            operador: "operador-teste".to_string(),
+            ..EngineConfig::default()
+        },
+        Box::new(descodificador),
+        Box::new(relogio.clone()),
+    );
+    motor.definir_agenda(agenda_teste());
+    motor.carregar_mapa("08:59 VH\n09:00 55\n09:05 23\n", &registro, &mut resolver);
+    assert_eq!(motor.tamanho_fila(), 3);
+    motor.tocar();
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "só a vinheta decodificada"
+    );
+    // Chegam as 09:00: o 55 fica devido e é pré-carregado — ANTES
+    // de o FIXO correr (a pré-carga não avalia o agendador).
+    relogio.definir("2026-12-08T09:00:00-03:00");
+    motor.precarregar_proximo();
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "o 55 pré-carregado"
+    );
+    motor.verificar_agendador();
+    assert_eq!(
+        motor.estado().proximo.as_ref().unwrap().titulo,
+        "0055 - Cliente X",
+        "o FIXO não pode descartar a pré-carga do próximo devido"
+    );
+    // A vinheta cortada termina ao fim do fade (500 ms) e o 55
+    // entra no ar — sem decodificar outra vez.
+    for _ in 0..6 {
+        motor.renderizar(4410);
+    }
+    assert_eq!(
+        motor.estado().atual.as_ref().unwrap().titulo,
+        "0055 - Cliente X",
+        "o item pré-carregado é o que entra no ar"
+    );
+    assert_eq!(
+        chamadas.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "o FIXO + avanço não podem decodificar o próximo em síncrono"
+    );
 }
 
 // ── DESCARTE espera e descarta (AU-C5) ───────────────────────────────
@@ -569,6 +844,9 @@ fn musica_para_musica_usa_crossfade() {
     // MUS:1 (-0.5) → MUS:2 (+0.5): crossfade — há amostras misturadas.
     motor.carregar_mapa("06:00 MUS:1, MUS:2\n", &registro, &mut resolver);
     motor.tocar();
+    // H25: a pré-carga já não é automática ao começar o item — a
+    // aplicação conduz-na (aqui, explicitamente, pelo atalho síncrono).
+    motor.precarregar_proximo();
     let mut amostras: Vec<f32> = Vec::new();
     for _ in 0..15 {
         amostras.extend(motor.renderizar(4410));
@@ -730,6 +1008,32 @@ fn grade_so_de_itens_fixos_enfileira_todos() {
         .map(|e| e.title_snapshot.as_str())
         .collect();
     assert_eq!(tocados, vec!["0001-negativa", "0055 - Cliente X"]);
+}
+
+/// P0-9: um item fixo da grade de hora certa resolvido por fallback
+/// (só existe `0600.wav` para as 06:05) regista o aviso "hora
+/// aproximada" nos avisos da agenda — o caminho da grade
+/// (`enfileirar_entrada_fixa`) é o mesmo aviso do caminho do mapa.
+#[test]
+fn grade_com_hora_certa_por_fallback_regista_aviso() {
+    let (pastas, ficheiros) = radio_teste();
+    let registro = RegistroCodigos::padrao();
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    let relogio = RelogioControlavel::novo("2026-12-08T06:00:00-03:00");
+    let mut motor = motor_teste(relogio.clone());
+    let (grade, erros) = parse_grade("06:05 HC\n");
+    assert!(erros.is_empty(), "erros inesperados: {erros:?}");
+    let adicionados =
+        motor.carregar_grade_com_itens(&grade.blocos, &grade.itens_fixos, &mut resolver);
+    assert_eq!(adicionados, 1);
+    let avisos = motor.estado().avisos_agenda;
+    assert_eq!(avisos.len(), 1, "um aviso de hora aproximada: {avisos:?}");
+    assert!(
+        avisos[0].contains("Hora aproximada"),
+        "aviso: {:?}",
+        avisos[0]
+    );
+    assert!(avisos[0].contains("0600.wav"), "aviso: {:?}", avisos[0]);
 }
 
 /// A1: um item fixo com hora passada é saltado com registo no log
