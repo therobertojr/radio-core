@@ -55,7 +55,10 @@ fn agenda_encontra_o_bloco_da_hora_e_o_proximo() {
     assert_eq!(agenda.bloco_em(9 * 60 + 2).unwrap().id, "comercial-09");
     assert_eq!(agenda.bloco_em(25 * 60).unwrap().id, "noite");
     assert!(agenda.bloco_em(12 * 60).is_none());
-    assert_eq!(agenda.proximo_bloco_apos(8 * 60).unwrap().id, "comercial-09");
+    assert_eq!(
+        agenda.proximo_bloco_apos(8 * 60).unwrap().id,
+        "comercial-09"
+    );
     assert_eq!(agenda.proximo_bloco_apos(9 * 60 + 5).unwrap().id, "noite");
     assert!(agenda.proximo_bloco_apos(23 * 60).is_none());
     assert_eq!(agenda.bloco_noturno().unwrap().id, "noite");

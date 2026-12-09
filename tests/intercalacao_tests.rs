@@ -7,11 +7,11 @@
 //! (cada ficheiro de teste é uma crate separada).
 
 use radio_core::map_parser::parse_grade_blocks;
+use radio_core::FileStore;
 use radio_core::{
     Clock, DecodeError, DecodedAudio, Decodificador, EngineConfig, Pastas, PlayoutEngine,
     RegistroCodigos, Resolver,
 };
-use radio_core::FileStore;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -132,7 +132,9 @@ fn motor_teste(relogio: RelogioControlavel) -> PlayoutEngine {
 /// não atravessam a meia-noite.
 fn avancar_1_minuto(relogio: &RelogioControlavel) {
     let iso = relogio.agora_iso();
-    let (data, hora) = iso.split_once('T').unwrap_or(("2026-12-08", "06:00:00-03:00"));
+    let (data, hora) = iso
+        .split_once('T')
+        .unwrap_or(("2026-12-08", "06:00:00-03:00"));
     let h: u32 = hora.get(0..2).and_then(|s| s.parse().ok()).unwrap_or(6);
     let m: u32 = hora.get(3..5).and_then(|s| s.parse().ok()).unwrap_or(0);
     let (h, m) = if m == 59 { (h + 1, 0) } else { (h, m + 1) };
@@ -197,8 +199,7 @@ fn mapa_com_itens_futuros_espera_pela_hora_e_grade_preenche() {
     let erros = motor.carregar_mapa("06:00 55\n07:00 55\n08:00 55\n", &registro, &mut resolver);
     assert!(erros.is_empty(), "erros inesperados: {erros:?}");
     assert_eq!(motor.tamanho_fila(), 3);
-    let (blocos, erros) =
-        parse_grade_blocks("BLOCO 06:00-09:00 | PASTA=Musicas | REGRA=sorteio\n");
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-09:00 | PASTA=Musicas | REGRA=sorteio\n");
     assert!(erros.is_empty());
     let adicionados = motor.carregar_grade(&blocos, &mut resolver);
     assert!(adicionados > 0);
@@ -258,8 +259,7 @@ fn mapa_com_itens_futuros_espera_pela_hora_e_grade_preenche() {
 fn grade_sequencial_continua_de_onde_parou_entre_cargas() {
     let (pastas, ficheiros) = radio_teste();
     let registro = RegistroCodigos::padrao();
-    let base =
-        std::env::temp_dir().join(format!("playit-sequencial-teste-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("playit-sequencial-teste-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("criar pasta de teste");
     let (blocos, erros) =
@@ -273,11 +273,7 @@ fn grade_sequencial_continua_de_onde_parou_entre_cargas() {
     let adicionados = motor.carregar_grade(&blocos, &mut resolver);
     assert_eq!(adicionados, 10);
     let estado = motor.estado();
-    let titulos: Vec<_> = estado
-        .fila
-        .iter()
-        .map(|i| i.titulo.as_str())
-        .collect();
+    let titulos: Vec<_> = estado.fila.iter().map(|i| i.titulo.as_str()).collect();
     assert_eq!(titulos[0], "0001-negativa");
     assert_eq!(titulos[1], "0002-positiva");
     // Guardar os contadores como a aplicação faz.
@@ -294,11 +290,7 @@ fn grade_sequencial_continua_de_onde_parou_entre_cargas() {
     let adicionados2 = motor2.carregar_grade(&blocos, &mut resolver2);
     assert_eq!(adicionados2, 10);
     let estado2 = motor2.estado();
-    let titulos2: Vec<_> = estado2
-        .fila
-        .iter()
-        .map(|i| i.titulo.as_str())
-        .collect();
+    let titulos2: Vec<_> = estado2.fila.iter().map(|i| i.titulo.as_str()).collect();
     assert_eq!(
         titulos2[0], "musica-a",
         "a segunda carga continua, não recomeça"
@@ -320,8 +312,7 @@ fn repor_grade_repoe_quando_a_fila_esvazia() {
     let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
     let relogio = RelogioControlavel::novo("2026-12-08T06:00:00-03:00");
     let mut motor = motor_teste(relogio);
-    let (blocos, erros) =
-        parse_grade_blocks("BLOCO 06:00-12:00 | PASTA=Musicas | REGRA=sorteio\n");
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-12:00 | PASTA=Musicas | REGRA=sorteio\n");
     assert!(erros.is_empty());
     let adicionados = motor.carregar_grade(&blocos, &mut resolver);
     assert_eq!(adicionados, 240, "teto de 240 itens por carga");
@@ -347,7 +338,11 @@ struct DecodificadorEmergenciaLonga;
 impl Decodificador for DecodificadorEmergenciaLonga {
     fn decodificar(&self, caminho: &Path) -> Result<DecodedAudio, DecodeError> {
         let nome = caminho.to_string_lossy().into_owned();
-        let duracao_ms = if nome.contains("emergencia") { 120_000 } else { 2_000 };
+        let duracao_ms = if nome.contains("emergencia") {
+            120_000
+        } else {
+            2_000
+        };
         let taxa = 44100u32;
         let frames = (duracao_ms as usize * taxa as usize) / 1000;
         Ok(DecodedAudio {
@@ -385,13 +380,7 @@ fn emergencia_e_cortada_quando_o_item_fixo_fica_devido() {
     // no ar (faixa de 120 s — sem o corte, tocava até às 06:57).
     for _ in 0..60 {
         motor.renderizar(4410);
-        if motor
-            .estado()
-            .atual
-            .as_ref()
-            .map(|a| a.origem.as_str())
-            == Some("emergencia")
-        {
+        if motor.estado().atual.as_ref().map(|a| a.origem.as_str()) == Some("emergencia") {
             break;
         }
     }
@@ -415,8 +404,12 @@ fn emergencia_e_cortada_quando_o_item_fixo_fica_devido() {
         "às 07:00 o item devido tem de estar no ar, não a emergência"
     );
     assert!(
-        motor.log().entries.iter().any(|e| e.origin.as_str() == "emergencia"
-            && e.cut_reason.as_deref() == Some("cortado por item com hora")),
+        motor
+            .log()
+            .entries
+            .iter()
+            .any(|e| e.origin.as_str() == "emergencia"
+                && e.cut_reason.as_deref() == Some("cortado por item com hora")),
         "a emergência cortada tem de ficar no log com o motivo"
     );
 }
@@ -435,14 +428,19 @@ fn repor_grade_repoe_itens_fixos_da_grade() {
     let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
     let relogio = RelogioControlavel::novo("2026-12-08T06:00:00-03:00");
     let mut motor = motor_teste(relogio.clone());
-    let (grade, erros) = parse_grade(
-        "BLOCO 06:00-12:00 | PASTA=Musicas | REGRA=sorteio\n07:00 55\n",
-    );
+    let (grade, erros) =
+        parse_grade("BLOCO 06:00-12:00 | PASTA=Musicas | REGRA=sorteio\n07:00 55\n");
     assert!(erros.is_empty(), "erros inesperados: {erros:?}");
-    let adicionados = motor.carregar_grade_com_itens(&grade.blocos, &grade.itens_fixos, &mut resolver);
+    let adicionados =
+        motor.carregar_grade_com_itens(&grade.blocos, &grade.itens_fixos, &mut resolver);
     assert!(adicionados > 0);
     assert_eq!(
-        motor.estado().fila.iter().filter(|i| i.tipo == "comercial").count(),
+        motor
+            .estado()
+            .fila
+            .iter()
+            .filter(|i| i.tipo == "comercial")
+            .count(),
         1,
         "o item fixo das 07:00 entra na carga"
     );
@@ -456,10 +454,18 @@ fn repor_grade_repoe_itens_fixos_da_grade() {
     }
     assert_eq!(motor.tamanho_fila(), 0);
     let repostos = motor.repor_grade(&mut resolver);
-    assert_eq!(repostos, 13, "12 músicas + o item fixo das 07:00: {repostos}");
+    assert_eq!(
+        repostos, 13,
+        "12 músicas + o item fixo das 07:00: {repostos}"
+    );
     assert_eq!(motor.tamanho_fila(), 13);
     assert_eq!(
-        motor.estado().fila.iter().filter(|i| i.tipo == "comercial").count(),
+        motor
+            .estado()
+            .fila
+            .iter()
+            .filter(|i| i.tipo == "comercial")
+            .count(),
         1,
         "o item fixo volta uma só vez"
     );

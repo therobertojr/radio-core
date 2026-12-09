@@ -3,8 +3,8 @@
 
 use radio_core::codigos::validar_codigo;
 use radio_core::map_parser::{
-    format_grade, format_map, map_to_json, parse_grade, parse_grade_blocks, parse_map,
-    parse_grade_com_registro, GradeRule, MapItemKind,
+    format_grade, format_map, map_to_json, parse_grade, parse_grade_blocks,
+    parse_grade_com_registro, parse_map, GradeRule, MapItemKind,
 };
 use radio_core::schedule::BlockMode;
 
@@ -276,8 +276,14 @@ fn grade_item_a_item_e_lida_como_itens_fixos() {
     assert!(errors.is_empty(), "erros inesperados: {errors:?}");
     assert_eq!(grade.blocos.len(), 1);
     assert_eq!(grade.itens_fixos.len(), 3);
-    assert_eq!(grade.itens_fixos[0].items[0].kind, MapItemKind::Musica("1234".into()));
-    assert_eq!(grade.itens_fixos[1].items[0].kind, MapItemKind::Musica("0871".into()));
+    assert_eq!(
+        grade.itens_fixos[0].items[0].kind,
+        MapItemKind::Musica("1234".into())
+    );
+    assert_eq!(
+        grade.itens_fixos[1].items[0].kind,
+        MapItemKind::Musica("0871".into())
+    );
     assert_eq!(grade.itens_fixos[2].items[0].kind, MapItemKind::Vinheta);
     assert_eq!(grade.comentarios.len(), 1);
 }
@@ -308,7 +314,10 @@ fn format_grade_preserva_blocos_itens_e_comentarios() {
     let (grade, errors) = parse_grade(texto);
     assert!(errors.is_empty(), "erros inesperados: {errors:?}");
     let reescrito = format_grade(&grade);
-    assert_eq!(reescrito, texto, "a reescrita devia preservar tudo e a ordem");
+    assert_eq!(
+        reescrito, texto,
+        "a reescrita devia preservar tudo e a ordem"
+    );
     let (grade2, errors2) = parse_grade(&reescrito);
     assert!(errors2.is_empty());
     assert_eq!(grade2, grade);
@@ -335,7 +344,11 @@ fn grade_item_fixo_aceita_codigo_personalizado_registado() {
     assert_eq!(grade.itens_fixos.len(), 1);
     assert_eq!(grade.itens_fixos[0].items.len(), 2);
     let (grade, errors) = parse_grade("06:05 VHTV, 55\n");
-    assert_eq!(errors.len(), 1, "sem registro, VHTV devia dar erro: {errors:?}");
+    assert_eq!(
+        errors.len(),
+        1,
+        "sem registro, VHTV devia dar erro: {errors:?}"
+    );
     assert!(errors[0].message.contains("VHTV"), "erro: {:?}", errors[0]);
     assert_eq!(grade.itens_fixos[0].items.len(), 1);
 }
@@ -369,7 +382,10 @@ fn format_map_preserva_comentarios() {
     assert!(errors.is_empty(), "erros inesperados: {errors:?}");
     assert_eq!(map.comentarios.len(), 2);
     let reescrito = format_map(&map);
-    assert_eq!(reescrito, texto, "a reescrita devia preservar comentários e ordem");
+    assert_eq!(
+        reescrito, texto,
+        "a reescrita devia preservar comentários e ordem"
+    );
     // E a reescrita lê-se de volta com os mesmos itens e comentários.
     let (map2, errors2) = parse_map(&reescrito);
     assert!(errors2.is_empty());
@@ -437,7 +453,11 @@ fn mapa_com_marcador_de_modo_do_bloco() {
     let texto = "06:00 VH, 55\n07:00 FIXO\n07:00 VH, 12\n08:00 DESCARTE\n08:00 VH, 23\n09:00 LOCKED\n09:00 VH\n";
     let (map, errors) = parse_map(texto);
     assert!(errors.is_empty(), "erros inesperados: {errors:?}");
-    assert_eq!(map.entries.len(), 4, "só os horários com itens são entradas");
+    assert_eq!(
+        map.entries.len(),
+        4,
+        "só os horários com itens são entradas"
+    );
     assert_eq!(map.modos.len(), 3);
     assert_eq!(map.modos[0].time_minutes, 7 * 60);
     assert_eq!(map.modos[0].modo, BlockMode::Fixo);
@@ -447,7 +467,10 @@ fn mapa_com_marcador_de_modo_do_bloco() {
     assert_eq!(map.modos[2].modo, BlockMode::Locked);
     // A reescrita preserva os marcadores no lugar original.
     let reescrito = format_map(&map);
-    assert_eq!(reescrito, texto, "a reescrita devia preservar os marcadores");
+    assert_eq!(
+        reescrito, texto,
+        "a reescrita devia preservar os marcadores"
+    );
     let (map2, errors2) = parse_map(&reescrito);
     assert!(errors2.is_empty());
     assert_eq!(map2, map);
@@ -460,7 +483,11 @@ fn fixo_com_itens_na_linha_nao_e_marcador() {
     let texto = "07:00 FIXO, 55\n";
     let (_map, errors) = parse_map(texto);
     assert_eq!(errors.len(), 1);
-    assert!(errors[0].message.contains("desconhecido"), "erro: {:?}", errors[0]);
+    assert!(
+        errors[0].message.contains("desconhecido"),
+        "erro: {:?}",
+        errors[0]
+    );
 }
 
 /// NF-DOC-4: `MUS:<código>-R` (refrão) é ERRO de validação — o

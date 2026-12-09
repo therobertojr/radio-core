@@ -6,8 +6,8 @@
 //! vazio a criar o Admin inicial com senha temporária.
 
 use radio_core::operadores::{
-    hash_senha, pode, verificar_senha, BancoOperadores, NivelOperador, Operador, Permissao,
-    Sessao, NOME_ADMIN_INICIAL, SENHA_TEMPORARIA_ADMIN_INICIAL,
+    hash_senha, pode, verificar_senha, BancoOperadores, NivelOperador, Operador, Permissao, Sessao,
+    NOME_ADMIN_INICIAL, SENHA_TEMPORARIA_ADMIN_INICIAL,
 };
 use std::path::PathBuf;
 
@@ -60,7 +60,10 @@ fn hash_da_mesma_senha_nunca_se_repete() {
 fn verificar_senha_com_hash_invalido_devolve_falso() {
     assert!(!verificar_senha("qualquer", "não-é-um-hash"));
     assert!(!verificar_senha("qualquer", ""));
-    assert!(!verificar_senha("qualquer", "$argon2id$v=19$m=19456,t=2,p=1$abc"));
+    assert!(!verificar_senha(
+        "qualquer",
+        "$argon2id$v=19$m=19456,t=2,p=1$abc"
+    ));
 }
 
 // 4. Matriz de permissões (tabela §2): Admin pode tudo.
@@ -77,10 +80,7 @@ fn admin_pode_todas_as_31_acoes() {
 fn visitante_so_ve_paineis_e_exporta_relatorios() {
     let sessao = sessao_de(NivelOperador::Visitante);
     for acao in Permissao::todas() {
-        let esperado = matches!(
-            acao,
-            Permissao::VerPaineis | Permissao::ExportarRelatorios
-        );
+        let esperado = matches!(acao, Permissao::VerPaineis | Permissao::ExportarRelatorios);
         assert_eq!(pode(&sessao, acao), esperado, "Visitante: {acao:?}");
     }
 }
@@ -151,7 +151,10 @@ fn banco_vazio_cria_admin_inicial_com_troca_obrigatoria() {
     assert!(admin.ativo);
     assert!(admin.trocar_senha, "o Admin inicial tem de trocar a senha");
     assert_ne!(admin.hash_senha, SENHA_TEMPORARIA_ADMIN_INICIAL);
-    assert!(verificar_senha(SENHA_TEMPORARIA_ADMIN_INICIAL, &admin.hash_senha));
+    assert!(verificar_senha(
+        SENHA_TEMPORARIA_ADMIN_INICIAL,
+        &admin.hash_senha
+    ));
 }
 
 // 9. O Admin inicial autentica com a senha temporária.
@@ -280,7 +283,10 @@ fn listar_por_nome_e_buscar_por_nome_exato() {
     assert_eq!(nomes, vec!["admin", "ana", "zeca"]);
     let ana = banco.buscar("ana").expect("buscar").expect("ana existe");
     assert_eq!(ana.nivel, NivelOperador::Operador);
-    assert!(banco.buscar("ANA").expect("buscar").is_none(), "nome é exato");
+    assert!(
+        banco.buscar("ANA").expect("buscar").is_none(),
+        "nome é exato"
+    );
 }
 
 // 17. Alterar senha com a senha atual errada falha e não muda nada.

@@ -248,10 +248,7 @@ fn mus_resolve_com_zeros_a_esquerda() {
     );
     let mut r = resolver(&pastas, &registro, &ficheiros, 0);
     let (mapa, _) = parse_map_com_registro("06:00 MUS:1234\n", &registro);
-    assert_eq!(
-        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
-        None
-    );
+    assert_eq!(r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0), None);
 }
 
 /// AU-B9: `TEXTO:` só aceita `.txt`/`.rtf` — um `.mp3` na pasta de
@@ -270,14 +267,15 @@ fn texto_so_aceita_txt_e_rtf() {
         Some(Resolucao::Texto(PathBuf::from("/radio/Textos/02.txt")))
     );
     // Só com o .mp3, não há texto.
-    ficheiros.pastas.insert(PathBuf::from("/radio/Textos"), vec!["02.mp3".into()]);
+    ficheiros
+        .pastas
+        .insert(PathBuf::from("/radio/Textos"), vec!["02.mp3".into()]);
     let mut r = resolver(&pastas, &registro, &ficheiros, 0);
-    assert_eq!(
-        r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
-        None
-    );
+    assert_eq!(r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0), None);
     // O .rtf vale como texto.
-    ficheiros.pastas.insert(PathBuf::from("/radio/Textos"), vec!["02.rtf".into()]);
+    ficheiros
+        .pastas
+        .insert(PathBuf::from("/radio/Textos"), vec!["02.rtf".into()]);
     let mut r = resolver(&pastas, &registro, &ficheiros, 0);
     assert_eq!(
         r.resolver_item(&mapa.entries[0].items[0].kind, 6, 0),
@@ -290,7 +288,9 @@ fn texto_so_aceita_txt_e_rtf() {
 #[test]
 fn musicas_fm_e_alternativa_de_musicas() {
     let (pastas, mut ficheiros, registro) = radio_teste();
-    ficheiros.pastas.insert(PathBuf::from("/radio/Musicas"), vec![]);
+    ficheiros
+        .pastas
+        .insert(PathBuf::from("/radio/Musicas"), vec![]);
     ficheiros.pastas.insert(
         PathBuf::from("/radio/Musicas_FM"),
         vec!["0234 - Musica FM.mp3".into()],

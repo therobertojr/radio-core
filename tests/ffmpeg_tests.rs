@@ -65,11 +65,7 @@ fn descoberta_devolve_none_sem_ffmpeg_em_lado_nenhum() {
     let achado = descobrir_ffmpeg_em(None, Some(&dir_vazio), &[]);
     assert_eq!(achado, None);
     // Variável a apontar para um ficheiro inexistente também não vale.
-    let achado = descobrir_ffmpeg_em(
-        Some(&dir_vazio.join("nao-existe")),
-        Some(&dir_vazio),
-        &[],
-    );
+    let achado = descobrir_ffmpeg_em(Some(&dir_vazio.join("nao-existe")), Some(&dir_vazio), &[]);
     assert_eq!(achado, None);
     let _ = std::fs::remove_dir_all(&dir_vazio);
 }

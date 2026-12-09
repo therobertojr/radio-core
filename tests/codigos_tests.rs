@@ -170,10 +170,18 @@ fn entrada_invalida_e_saltada_com_aviso_sem_quebrar_o_registro() {
     }"#;
     let (registro, avisos) = RegistroCodigos::carregar_de_json_com_avisos(json)
         .expect("o ficheiro com entradas más continua a carregar");
-    assert_eq!(registro.personalizados.len(), 2, "só VHTV e VHTVP1 deviam ficar");
+    assert_eq!(
+        registro.personalizados.len(),
+        2,
+        "só VHTV e VHTVP1 deviam ficar"
+    );
     assert!(registro.resolver("VHTV").is_some());
     assert!(registro.resolver("VHTVP1").is_some());
-    assert_eq!(avisos.len(), 3, "três entradas más, três avisos: {avisos:?}");
+    assert_eq!(
+        avisos.len(),
+        3,
+        "três entradas más, três avisos: {avisos:?}"
+    );
     // O atalho sem avisos continua a funcionar e ignora-os.
     let registro2 = RegistroCodigos::carregar_de_json(json).expect("carregar sem avisos");
     assert_eq!(registro2.personalizados.len(), 2);
@@ -184,8 +192,5 @@ fn entrada_invalida_e_saltada_com_aviso_sem_quebrar_o_registro() {
 #[test]
 fn json_com_sintaxe_partida_continua_a_falhar() {
     assert!(RegistroCodigos::carregar_de_json("{ isto não é json").is_err());
-    assert!(RegistroCodigos::carregar_de_json(
-        r#"{"personalizados": "não é uma lista"}"#
-    )
-    .is_err());
+    assert!(RegistroCodigos::carregar_de_json(r#"{"personalizados": "não é uma lista"}"#).is_err());
 }

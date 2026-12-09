@@ -6,11 +6,11 @@
 
 use radio_core::map_parser::{parse_grade, parse_grade_blocks};
 use radio_core::schedule::{Block, BlockMode, Schedule};
+use radio_core::FileStore;
 use radio_core::{
     dias_desde_epoca, minutos_agenda, minutos_dia_de_iso, Clock, DecodeError, DecodedAudio,
     Decodificador, EngineConfig, Pastas, PlayoutEngine, RegistroCodigos, Resolver,
 };
-use radio_core::FileStore;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -55,7 +55,11 @@ impl Decodificador for DecodificadorFalso {
         } else {
             0.5f32
         };
-        let duracao_ms = if nome.contains("longa") { 180_000u64 } else { 2_000u64 };
+        let duracao_ms = if nome.contains("longa") {
+            180_000u64
+        } else {
+            2_000u64
+        };
         let taxa = 44100u32;
         let frames = (duracao_ms as usize * taxa as usize) / 1000;
         Ok(DecodedAudio {
@@ -252,9 +256,7 @@ fn grade_alimenta_a_fila_automaticamente() {
     let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
     let relogio = RelogioControlavel::novo("2026-12-08T06:30:00-03:00");
     let mut motor = motor_teste(relogio);
-    let (blocos, erros) = parse_grade_blocks(
-        "BLOCO 06:00-07:00 | PASTA=Musicas | REGRA=sorteio\n",
-    );
+    let (blocos, erros) = parse_grade_blocks("BLOCO 06:00-07:00 | PASTA=Musicas | REGRA=sorteio\n");
     assert!(erros.is_empty());
     let adicionados = motor.carregar_grade(&blocos, &mut resolver);
     // Das 06:30 às 07:00 são 30 min; cada música falsa dura 2 s
@@ -263,12 +265,7 @@ fn grade_alimenta_a_fila_automaticamente() {
     assert_eq!(motor.tamanho_fila(), 30);
     motor.tocar();
     renderizar_ate_fim(&mut motor);
-    let tocados: Vec<_> = motor
-        .log()
-        .entries
-        .iter()
-        .filter(|e| e.aired)
-        .collect();
+    let tocados: Vec<_> = motor.log().entries.iter().filter(|e| e.aired).collect();
     assert_eq!(tocados.len(), 30);
     assert!(tocados.iter().all(|e| e.item_type == "musica"));
     // Sorteio sem repetição imediata: dois títulos seguidos diferem.
@@ -372,7 +369,7 @@ fn descarte_espera_o_item_terminar_e_descarta_a_sobra() {
     assert_eq!(adicionados, 5, "a grade devia encher 5 itens");
     motor.tocar();
     motor.renderizar(4410); // o primeiro item está no ar
-    // Chegam as 09:00 — o DESCARTE não corta: o item actual continua.
+                            // Chegam as 09:00 — o DESCARTE não corta: o item actual continua.
     relogio.definir("2026-12-08T09:00:00-03:00");
     motor.verificar_agendador();
     assert!(
@@ -460,8 +457,8 @@ fn bloco_normal_atrasado_fica_no_log() {
     motor.carregar_mapa("08:59 VH\n09:05 55\n", &registro, &mut resolver);
     motor.tocar();
     motor.renderizar(4410); // a vinheta (bloco "manha") está no ar
-    // O relógio salta para as 09:10: já estamos dentro do bloco
-    // "manha2" (09:05-12:00) com o item do bloco anterior no ar.
+                            // O relógio salta para as 09:10: já estamos dentro do bloco
+                            // "manha2" (09:05-12:00) com o item do bloco anterior no ar.
     relogio.definir("2026-12-08T09:10:00-03:00");
     motor.verificar_agendador();
     assert!(
@@ -472,10 +469,14 @@ fn bloco_normal_atrasado_fica_no_log() {
         "avisos: {:?}",
         motor.avisos_agenda()
     );
-    assert!(motor.log().entries.iter().any(|e| e.item_type == "aviso_agenda"
-        && e.cut_reason
-            .as_deref()
-            .is_some_and(|m| m.contains("atraso de 5 minutos"))));
+    assert!(motor
+        .log()
+        .entries
+        .iter()
+        .any(|e| e.item_type == "aviso_agenda"
+            && e.cut_reason
+                .as_deref()
+                .is_some_and(|m| m.contains("atraso de 5 minutos"))));
 }
 
 // ── Operador no log (contrato login↔motor) ───────────────────────────
@@ -545,9 +546,7 @@ fn comercial_para_musica_e_corte_limpo_sem_mistura() {
         amostras.extend(motor.renderizar(4410));
     }
     assert!(
-        amostras
-            .iter()
-            .all(|s| *s == 0.5 || *s == -0.5),
+        amostras.iter().all(|s| *s == 0.5 || *s == -0.5),
         "no corte limpo não pode haver amostras misturadas"
     );
 }
@@ -576,7 +575,10 @@ fn musica_para_musica_usa_crossfade() {
     }
     let fim = &amostras[amostras.len() - 4410 * 2..];
     let tem_mistura = fim.iter().any(|s| *s != 0.5 && *s != -0.5 && *s != 0.0);
-    assert!(tem_mistura, "no crossfade música→música tem de haver mistura");
+    assert!(
+        tem_mistura,
+        "no crossfade música→música tem de haver mistura"
+    );
 }
 
 // ── LOCKED (AU-C5) ───────────────────────────────────────────────────
@@ -639,7 +641,10 @@ fn em_bloco_noturno_usa_a_madrugada_do_dia_anterior() {
         "01:30 do dia seguinte ainda é o bloco noturno do dia anterior"
     );
     relogio.definir("2026-12-09T07:00:00-03:00");
-    assert!(!motor.em_bloco_noturno(), "07:00 já está fora do bloco noturno");
+    assert!(
+        !motor.em_bloco_noturno(),
+        "07:00 já está fora do bloco noturno"
+    );
 }
 
 /// A1: os itens fixos da grade são enfileirados nas horas certas,
@@ -674,12 +679,7 @@ fn grade_com_itens_fixos_enfileira_os_na_hora() {
     relogio.definir("2026-12-08T07:00:00-03:00");
     motor.tocar();
     renderizar_ate_fim(&mut motor);
-    let tocados: Vec<_> = motor
-        .log()
-        .entries
-        .iter()
-        .filter(|e| e.aired)
-        .collect();
+    let tocados: Vec<_> = motor.log().entries.iter().filter(|e| e.aired).collect();
     assert_eq!(tocados.len(), 62);
     assert_eq!(tocados[5].title_snapshot, "0001-negativa");
     assert_eq!(tocados[11].title_snapshot, "0055 - Cliente X");
@@ -769,12 +769,7 @@ fn grade_com_item_fixo_passado_salta_com_registo() {
     relogio.definir("2026-12-08T07:00:00-03:00");
     motor.tocar();
     renderizar_ate_fim(&mut motor);
-    let tocados: Vec<_> = motor
-        .log()
-        .entries
-        .iter()
-        .filter(|e| e.aired)
-        .collect();
+    let tocados: Vec<_> = motor.log().entries.iter().filter(|e| e.aired).collect();
     assert_eq!(tocados.len(), 31);
     assert_eq!(tocados[5].title_snapshot, "0002-positiva");
 }
