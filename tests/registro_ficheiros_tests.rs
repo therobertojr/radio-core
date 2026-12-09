@@ -185,7 +185,9 @@ fn codigo_duplicado_noutro_ficheiro_e_recusado_e_mesmo_ficheiro_actualiza() {
         ))
         .unwrap();
     assert_eq!(registro.ficheiros.len(), 2, "a actualização não duplicou");
-    assert_eq!(registro.proximo_codigo_numerico(), "56");
+    // Só o 55 está ocupado (o VHA não é numérico): o primeiro
+    // código livre da faixa 0001–9999 é o 1.
+    assert_eq!(registro.proximo_codigo_numerico(), "1");
 }
 
 #[test]
