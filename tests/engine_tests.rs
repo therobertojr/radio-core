@@ -6,9 +6,9 @@
 //! emergência por silêncio, crossfade, log — e não a placa de som.
 
 use radio_core::{
-    tipo_nome, DecodeError, DecodedAudio, Decodificador, EngineConfig, EtiquetasAudio,
-    FicheiroRegistado, ItemResolvido, PlayoutEngine, QueueItemKind, QueueOrigin, RegistroCodigos,
-    RegistroFicheiros, RelogioSistema, ResumoItem, TipoFicheiro, Track,
+    mesmo_caminho, tipo_nome, DecodeError, DecodedAudio, Decodificador, EngineConfig,
+    EtiquetasAudio, FicheiroRegistado, ItemResolvido, PlayoutEngine, QueueItemKind, QueueOrigin,
+    RegistroCodigos, RegistroFicheiros, RelogioSistema, ResumoItem, TipoFicheiro, Track,
 };
 use radio_core::{Clock, PlayLog};
 use radio_core::{Pastas, Resolver};
@@ -811,9 +811,14 @@ fn spot_tardio_resolve_sem_recarregar_o_mapa() {
     let fila = motor.estado().fila;
     assert_eq!(fila.len(), 2);
     assert_eq!(fila[0].codigo.as_deref(), Some("99"));
-    assert_eq!(
-        fila[0].caminho.as_deref(),
-        Some("/radio/Comerciais/0099 - Cliente Z.wav")
+    // Comparação por componentes (`mesmo_caminho`), não por string:
+    // no Windows o motor devolve `\` (ou misto) e o literal é `/`.
+    assert!(
+        fila[0]
+            .caminho
+            .as_deref()
+            .is_some_and(|c| mesmo_caminho(c, "/radio/Comerciais/0099 - Cliente Z.wav")),
+        "o spot tardio resolveu para o ficheiro certo"
     );
     assert_eq!(fila[1].codigo.as_deref(), Some("55"));
     motor.tocar();
@@ -939,9 +944,15 @@ fn codigo_personalizado_tardio_resolve_sem_recarregar_o_mapa() {
     assert_eq!(motor.resolver_itens_sem_ficheiro(&mut resolver_fresco), 1);
     let fila = motor.estado().fila;
     assert_eq!(fila[0].codigo.as_deref(), Some("VHTV"));
-    assert_eq!(
-        fila[0].caminho.as_deref(),
-        Some("/radio/Vinhetas/Verao/verao-a.wav")
+    // Comparação por componentes (`mesmo_caminho`), não por string:
+    // no Windows o motor devolve `\` (via `normalizar_lexical`) e o
+    // literal é `/`.
+    assert!(
+        fila[0]
+            .caminho
+            .as_deref()
+            .is_some_and(|c| mesmo_caminho(c, "/radio/Vinhetas/Verao/verao-a.wav")),
+        "o código personalizado resolveu para o ficheiro certo"
     );
 }
 
