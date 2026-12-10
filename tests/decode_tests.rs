@@ -49,6 +49,11 @@ fn decode_ficheiro_inexistente_da_erro() {
 /// a pedir o fallback externo (não falha como corrompido).
 #[test]
 fn opus_decodificado_com_ffmpeg_quando_disponivel() {
+    // Serializar com o teste C9: sem a guarda, este decode pode
+    // apanhar a `RADIO_FFMPEG` posta pelo C9 (falso passthrough) e
+    // falhar quando a pasta do falso é apagada a meio (CI Windows
+    // run #31). A guarda cobre o `ffmpeg_disponivel()` e o decode.
+    let _guarda = common::guarda_radio_ffmpeg();
     // Gerar um .opus de 1 s com o ffmpeg (só para o teste).
     let dir = std::env::temp_dir().join("radio_core_teste_opus");
     let _ = std::fs::remove_dir_all(&dir);
@@ -95,6 +100,11 @@ fn opus_decodificado_com_ffmpeg_quando_disponivel() {
 /// real). A variável `RADIO_FFMPEG` é reposta no fim do teste.
 #[test]
 fn decode_file_opus_usa_ffmpeg_do_core_com_nostdin() {
+    // Serializar com o teste do opus (ver esse teste): a `RADIO_FFMPEG`
+    // é global ao processo e o falso vive numa pasta temporária que
+    // este teste apaga no fim — sem a guarda, o decode do opus pode
+    // apanhar o falso e falhar a meio (CI Windows run #31).
+    let _guarda = common::guarda_radio_ffmpeg();
     let dir = std::env::temp_dir().join("radio_core_teste_opus_c9");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("criar pasta de teste");
@@ -155,6 +165,10 @@ fn decode_file_opus_usa_ffmpeg_do_core_com_nostdin() {
         linha_decode.contains("-nostdin"),
         "o decode do .opus tem de passar -nostdin; argv: {linha_decode:?}"
     );
+    // Repor a variável ANTES de apagar a pasta: depois de reposta,
+    // nenhuma descoberta nova devolve o falso; a guarda (ainda presa)
+    // garante que nenhum decode em curso o está a usar.
+    drop(_repor);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

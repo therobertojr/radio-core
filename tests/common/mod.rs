@@ -12,6 +12,32 @@
 
 use std::path::{Path, PathBuf};
 
+/// Guarda que serializa o uso da variável de ambiente
+/// `RADIO_FFMPEG` entre testes do mesmo binário.
+///
+/// `RADIO_FFMPEG` é global ao processo e `descobrir_ffmpeg()` lê-a
+/// em primeiro lugar: sem esta guarda, um teste que põe a variável
+/// a apontar para um falso (o teste C9, `decode_tests.rs`) contamina
+/// o decode de outro teste a correr em paralelo no mesmo processo
+/// (o teste do opus, CI Windows run #31 — o `.opus` foi decodificado
+/// pelo falso do C9 e o `cmd.exe` falhou quando a pasta do falso foi
+/// apagada a meio da execução do `.bat`).
+///
+/// Quem põe a variável segura a guarda durante toda a secção
+/// crítica (pôr → usar → repor → apagar a pasta); quem decodifica
+/// com o ffmpeg descoberto segura-a durante o decode. Cada binário
+/// de testes compila a sua cópia deste módulo — a guarda vale dentro
+/// de um binário, que é o âmbito da corrida.
+pub static GUARDA_RADIO_FFMPEG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Adquire a guarda, ignorando envenenamento: um teste que entra em
+/// pânico com a guarda não pode bloquear os outros.
+pub fn guarda_radio_ffmpeg() -> std::sync::MutexGuard<'static, ()> {
+    GUARDA_RADIO_FFMPEG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 /// Escreve o falso na pasta `dir` (conteúdo da plataforma) e devolve
 /// o caminho: `ffmpeg-falso` no Unix, `ffmpeg-falso.bat` no Windows.
 fn escrever(dir: &Path, unix: &str, windows: &str) -> PathBuf {
